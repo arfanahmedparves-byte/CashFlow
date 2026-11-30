@@ -1,0 +1,1634 @@
+package com.example.ui.screens
+
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.data.local.CatalogTagEntity
+import com.example.data.local.ProductEntity
+import com.example.data.local.PurchaseEntity
+import com.example.data.local.SupplierEntity
+import com.example.ui.components.DragonCard
+import com.example.ui.components.DragonSubTopBar
+import com.example.ui.components.EmptyStateView
+import com.example.ui.components.SmoothReveal
+import com.example.ui.theme.LocalDragonColors
+import com.example.util.BengaliFormat
+import com.example.util.ImageUtils
+import kotlinx.coroutines.launch
+import java.io.File
+import kotlin.math.roundToLong
+
+private fun formatEditableNumber(value: Double): String {
+    if (value == 0.0) return ""
+    val rounded = (value * 100.0).roundToLong() / 100.0
+    val whole = rounded.toLong()
+    return if (rounded == whole.toDouble()) whole.toString() else rounded.toString()
+}
+
+@Composable
+fun ProductsScreen(
+    products: List<ProductEntity>,
+    catalogTags: List<CatalogTagEntity>,
+    onBack: () -> Unit,
+    onOpenProductDetail: (Long) -> Unit,
+    onSaveProduct: (ProductEntity) -> Unit,
+    onDeleteProduct: (ProductEntity) -> Unit,
+    onAddCatalogTag: (kind: String, name: String) -> Unit,
+    onDeleteCatalogTag: (id: Long) -> Unit
+) {
+    val ext = LocalDragonColors.current
+    var query by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf<String?>(null) }
+    var selectedBrand by remember { mutableStateOf<String?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
+    var managerInitialTab by remember { mutableStateOf<Int?>(null) } // 0=CATEGORY, 1=BRAND, 2=UNIT
+
+    val availableCategories = remember(catalogTags, products) {
+        (catalogTags.filter { it.kind == "CATEGORY" }.map { it.name } + products.map { it.category })
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+    }
+    val availableBrands = remember(catalogTags, products) {
+        (catalogTags.filter { it.kind == "BRAND" }.map { it.name } + products.map { it.brand })
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+    }
+
+    LaunchedEffect(availableCategories) {
+        if (selectedCategory != null && selectedCategory !in availableCategories) {
+            selectedCategory = null
+        }
+    }
+    LaunchedEffect(availableBrands) {
+        if (selectedBrand != null && selectedBrand !in availableBrands) {
+            selectedBrand = null
+        }
+    }
+
+    val filtered = remember(products, query, selectedCategory, selectedBrand) {
+        val q = query.trim()
+        products.filter { p ->
+            val matchesQuery = q.isEmpty() ||
+                p.name.contains(q, true) ||
+                p.brand.contains(q, true) ||
+                p.category.contains(q, true) ||
+                p.details.contains(q, true)
+            val matchesCat = selectedCategory == null || p.category == selectedCategory
+            val matchesBrand = selectedBrand == null || p.brand == selectedBrand
+            matchesQuery && matchesCat && matchesBrand
+        }
+    }
+
+    val groupedByCategory = remember(filtered) {
+        filtered
+            .groupBy { it.category.trim().ifBlank { "ক্যাটাগরিবিহীন" } }
+            .toList()
+            .sortedBy { (cat, _) -> if (cat == "ক্যাটাগরিবিহীন") "\uFFFF" else cat }
+    }
+
+    Scaffold(
+        topBar = {
+            DragonSubTopBar(
+                title = "পণ্য তালিকা ও স্টক",
+                subtitle = "মোট ${BengaliFormat.toBengaliDigits(products.size)}টি পণ্য",
+                onBack = onBack,
+                actions = {
+                    IconButton(
+                        onClick = { managerInitialTab = 0 },
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("manage_tags_top_btn")
+                    ) {
+                        Icon(
+                            Icons.Outlined.Category,
+                            contentDescription = "ক্যাটাগরি ও ব্র্যান্ড ম্যানেজ",
+                            tint = Color.White
+                        )
+                    }
+                }
+            )
+        },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = { showEditor = true },
+                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                text = { Text("নতুন পণ্য") },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = Color.White,
+                modifier = Modifier.testTag("add_product_fab")
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            SmoothReveal(index = 0) {
+            Column {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("পণ্যের নাম, ব্র্যান্ড, ক্যাটাগরি বা বিবরণ খুঁজুন...") },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Filled.Clear, contentDescription = "খোঁজা মুছুন")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            )
+
+            // Quick Category & Brand Management Bar (Add / Delete)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = { managerInitialTab = 0 },
+                    modifier = Modifier.weight(1f).height(40.dp).testTag("manage_categories_btn"),
+                    contentPadding = PaddingValues(horizontal = 10.dp)
+                ) {
+                    Icon(Icons.Outlined.Category, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "ক্যাটাগরি (${BengaliFormat.toBengaliDigits(availableCategories.size)})",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                FilledTonalButton(
+                    onClick = { managerInitialTab = 1 },
+                    modifier = Modifier.weight(1f).height(40.dp).testTag("manage_brands_btn"),
+                    contentPadding = PaddingValues(horizontal = 10.dp)
+                ) {
+                    Icon(Icons.Outlined.Sell, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "ব্র্যান্ড (${BengaliFormat.toBengaliDigits(availableBrands.size)})",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            }
+            }
+
+            // Category Filter Chips
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                item {
+                    FilterChip(
+                        selected = selectedCategory == null,
+                        onClick = { selectedCategory = null },
+                        label = { Text("সব ক্যাটাগরি") }
+                    )
+                }
+                items(availableCategories) { cat ->
+                    FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
+                        label = { Text(cat) }
+                    )
+                }
+                item {
+                    AssistChip(
+                        onClick = { managerInitialTab = 0 },
+                        leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("ক্যাটাগরি যোগ/ডিলিট") }
+                    )
+                }
+            }
+
+            // Brand Filter Chips
+            LazyRow(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                item {
+                    FilterChip(
+                        selected = selectedBrand == null,
+                        onClick = { selectedBrand = null },
+                        label = { Text("সব ব্র্যান্ড") }
+                    )
+                }
+                items(availableBrands) { br ->
+                    FilterChip(
+                        selected = selectedBrand == br,
+                        onClick = { selectedBrand = if (selectedBrand == br) null else br },
+                        label = { Text(br) }
+                    )
+                }
+                item {
+                    AssistChip(
+                        onClick = { managerInitialTab = 1 },
+                        leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("ব্র্যান্ড যোগ/ডিলিট") }
+                    )
+                }
+            }
+
+            if (selectedCategory != null || selectedBrand != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val activeParts = buildList {
+                            if (selectedCategory != null) add("ক্যাটাগরি: $selectedCategory")
+                            if (selectedBrand != null) add("ব্র্যান্ড: $selectedBrand")
+                        }.joinToString(" • ")
+                        Text(
+                            text = "$activeParts (${BengaliFormat.toBengaliDigits(filtered.size)}টি)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(
+                            onClick = {
+                                selectedCategory = null
+                                selectedBrand = null
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text("সব দেখুন")
+                        }
+                    }
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                EmptyStateView(
+                    icon = Icons.Outlined.Inventory2,
+                    title = "কোনো পণ্য পাওয়া যায়নি",
+                    subtitle = if (products.isEmpty()) {
+                        "প্রথমে ক্যাটাগরি ও ব্র্যান্ড যোগ করুন বা নিচের \"নতুন পণ্য\" বাটনে চাপ দিন"
+                    } else {
+                        "নির্বাচিত ক্যাটাগরি/ব্র্যান্ডে কোনো পণ্য নেই"
+                    }
+                )
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 88.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    groupedByCategory.forEach { (catTitle, catProducts) ->
+                        item(key = "header_$catTitle") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp)
+                                    .padding(top = 6.dp, bottom = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.Outlined.Category,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        catTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Text(
+                                    "${BengaliFormat.toBengaliDigits(catProducts.size)}টি পণ্য",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.mutedText
+                                )
+                            }
+                        }
+
+                        val productRows = catProducts.chunked(4)
+                        itemsIndexed(
+                            items = productRows,
+                            key = { rowIdx, row -> "${catTitle}_row_${row.first().id}_$rowIdx" }
+                        ) { rowIdx, rowProducts ->
+                            val rowNode: @Composable () -> Unit = {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Max),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    rowProducts.forEach { p ->
+                                        ProductItemCard(
+                                            product = p,
+                                            onClick = { onOpenProductDetail(p.id) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
+                                        )
+                                    }
+                                    repeat(4 - rowProducts.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                            if (rowIdx < 3) {
+                                SmoothReveal(index = rowIdx) { rowNode() }
+                            } else {
+                                rowNode()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showEditor) {
+        ProductEditorDialog(
+            existing = null,
+            catalogTags = catalogTags,
+            products = products,
+            defaultCategory = selectedCategory,
+            defaultBrand = selectedBrand,
+            onAddCatalogTag = onAddCatalogTag,
+            onDeleteCatalogTag = onDeleteCatalogTag,
+            onDismiss = { showEditor = false },
+            onSave = { saved ->
+                onSaveProduct(saved)
+                if (selectedCategory != null && saved.category != selectedCategory) {
+                    selectedCategory = saved.category.ifBlank { null }
+                }
+                if (selectedBrand != null && saved.brand != selectedBrand) {
+                    selectedBrand = saved.brand.ifBlank { null }
+                }
+                showEditor = false
+            }
+        )
+    }
+
+    if (managerInitialTab != null) {
+        CategoryBrandManagerDialog(
+            initialTab = managerInitialTab!!,
+            catalogTags = catalogTags,
+            products = products,
+            onAddTag = onAddCatalogTag,
+            onDeleteTag = onDeleteCatalogTag,
+            onDismiss = { managerInitialTab = null }
+        )
+    }
+}
+
+@Composable
+private fun ProductItemCard(
+    product: ProductEntity,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ext = LocalDragonColors.current
+    val photoModel: Any? = remember(product.photoPath, product.photoData) {
+        when {
+            product.photoPath.isNotBlank() && File(product.photoPath).exists() -> File(product.photoPath)
+            product.photoData.isNotBlank() -> runCatching {
+                Base64.decode(product.photoData, Base64.DEFAULT)
+            }.getOrNull()
+            else -> null
+        }
+    }
+
+    DragonCard(
+        onClick = onClick,
+        modifier = modifier.testTag("product_item_card_${product.id}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ext.subtleSurface),
+                contentAlignment = Alignment.Center
+            ) {
+                if (photoModel != null) {
+                    AsyncImage(
+                        model = photoModel,
+                        contentDescription = product.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Inventory2,
+                        contentDescription = product.name,
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 5.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = product.name,
+                    fontSize = 11.5.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = product.brand.ifBlank { "সাধারণ" },
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    color = ext.mutedText,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Text(
+                text = BengaliFormat.formatTaka(product.sellingPrice),
+                fontSize = 11.5.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 3.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CategoryBrandManagerDialog(
+    initialTab: Int,
+    catalogTags: List<CatalogTagEntity>,
+    products: List<ProductEntity>,
+    onAddTag: (kind: String, name: String) -> Unit,
+    onDeleteTag: (id: Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val ext = LocalDragonColors.current
+    var selectedTab by remember { mutableIntStateOf(initialTab) }
+    var newName by remember { mutableStateOf("") }
+    var pendingDeleteTag by remember { mutableStateOf<Pair<CatalogTagEntity, Int>?>(null) }
+
+    val kind = when (selectedTab) {
+        0 -> "CATEGORY"
+        1 -> "BRAND"
+        else -> "UNIT"
+    }
+    val kindLabel = when (selectedTab) {
+        0 -> "ক্যাটাগরি"
+        1 -> "ব্র্যান্ড"
+        else -> "স্টক ইউনিট"
+    }
+
+    val tagsForTab = remember(catalogTags, kind) {
+        catalogTags.filter { it.kind == kind }.sortedBy { it.name }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("ক্যাটাগরি ও ব্র্যান্ড ম্যানেজ") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TabRow(selectedTabIndex = selectedTab) {
+                    Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("ক্যাটাগরি") })
+                    Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("ব্র্যান্ড") })
+                    Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("ইউনিট") })
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text("নতুন $kindLabel নাম") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("manager_tag_input")
+                    )
+                    Button(
+                        onClick = {
+                            val trimmed = newName.trim()
+                            if (trimmed.isNotEmpty()) {
+                                onAddTag(kind, trimmed)
+                                newName = ""
+                            }
+                        },
+                        enabled = newName.isNotBlank(),
+                        modifier = Modifier.height(52.dp).testTag("manager_add_tag_btn")
+                    ) { Text("যোগ") }
+                }
+
+                if (tagsForTab.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ext.subtleSurface,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "এখনো কোনো $kindLabel যোগ করা হয়নি। উপরে নাম লিখে \"যোগ\" চাপুন।",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.mutedText,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(tagsForTab, key = { it.id }) { tag ->
+                            val usedCount = products.count { p ->
+                                when (kind) {
+                                    "CATEGORY" -> p.category == tag.name
+                                    "BRAND" -> p.brand == tag.name
+                                    else -> p.stockUnit == tag.name
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, ext.cardBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(tag.name, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            "${BengaliFormat.toBengaliDigits(usedCount)}টি পণ্যে ব্যবহৃত",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ext.mutedText
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (usedCount > 0) {
+                                                pendingDeleteTag = tag to usedCount
+                                            } else {
+                                                onDeleteTag(tag.id)
+                                            }
+                                        },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.DeleteOutline,
+                                            contentDescription = "${tag.name} ডিলিট",
+                                            tint = ext.danger
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("সম্পন্ন") }
+        }
+    )
+
+    if (pendingDeleteTag != null) {
+        val (tag, count) = pendingDeleteTag!!
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTag = null },
+            title = { Text("\"${tag.name}\" মুছে ফেলবেন?") },
+            text = {
+                Text("এই $kindLabel ${BengaliFormat.toBengaliDigits(count)}টি পণ্যে যুক্ত আছে। মুছে ফেললে ওই পণ্যগুলো থেকে এটি সরে যাবে।")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteTag(tag.id)
+                        pendingDeleteTag = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.danger)
+                ) { Text("হ্যাঁ, মুছুন") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteTag = null }) { Text("না") }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ProductEditorDialog(
+    existing: ProductEntity?,
+    catalogTags: List<CatalogTagEntity>,
+    products: List<ProductEntity>,
+    defaultCategory: String?,
+    defaultBrand: String?,
+    onAddCatalogTag: (kind: String, name: String) -> Unit,
+    onDeleteCatalogTag: (id: Long) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (ProductEntity) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val ext = LocalDragonColors.current
+    val categoryTags = remember(catalogTags) { catalogTags.filter { it.kind == "CATEGORY" } }
+    val brandTags = remember(catalogTags) { catalogTags.filter { it.kind == "BRAND" } }
+    val unitTags = remember(catalogTags) { catalogTags.filter { it.kind == "UNIT" } }
+
+    val categories = remember(categoryTags, products) {
+        (categoryTags.map { it.name } + products.map { it.category })
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+    }
+    val brands = remember(brandTags, products) {
+        (brandTags.map { it.name } + products.map { it.brand })
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+    }
+    val units = remember(unitTags, products) {
+        (unitTags.map { it.name } + products.map { it.stockUnit } + listOf("পিস", "কেজি", "লিটার", "বক্স"))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+
+    var name by remember { mutableStateOf(existing?.name ?: "") }
+    var category by remember { mutableStateOf(existing?.category ?: defaultCategory ?: categories.firstOrNull() ?: "") }
+    var brand by remember { mutableStateOf(existing?.brand ?: defaultBrand ?: brands.firstOrNull() ?: "") }
+    var stockUnit by remember { mutableStateOf(existing?.stockUnit ?: units.firstOrNull() ?: "পিস") }
+    var purchaseStr by remember { mutableStateOf(existing?.let { formatEditableNumber(it.purchasePrice) } ?: "") }
+    var sellingStr by remember { mutableStateOf(existing?.let { formatEditableNumber(it.sellingPrice) } ?: "") }
+    var stockStr by remember { mutableStateOf(existing?.let { formatEditableNumber(it.stock) } ?: "") }
+    var details by remember { mutableStateOf(existing?.details ?: "") }
+    var photoPath by remember { mutableStateOf(existing?.photoPath ?: "") }
+    var photoData by remember { mutableStateOf(existing?.photoData ?: "") }
+    var isSavingPhoto by remember { mutableStateOf(false) }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            isSavingPhoto = true
+            scope.launch {
+                val saved = ImageUtils.compressAndSaveProductImage(context, uri)
+                if (!saved.isNullOrBlank()) {
+                    photoPath = saved
+                    photoData = ""
+                }
+                isSavingPhoto = false
+            }
+        }
+    }
+
+    var catExpanded by remember { mutableStateOf(false) }
+    var brandExpanded by remember { mutableStateOf(false) }
+    var unitExpanded by remember { mutableStateOf(false) }
+    var newTagKind by remember { mutableStateOf<String?>(null) }
+    var newTagInput by remember { mutableStateOf("") }
+
+    val purchaseVal = BengaliFormat.parseAmount(purchaseStr)
+    val sellingVal = BengaliFormat.parseAmount(sellingStr)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (existing == null) "নতুন পণ্য যুক্ত করুন" else "পণ্য সম্পাদনা") },
+        text = {
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 460.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    val previewModel: Any? = remember(photoPath, photoData) {
+                        when {
+                            photoPath.isNotBlank() && File(photoPath).exists() -> File(photoPath)
+                            photoData.isNotBlank() -> runCatching {
+                                Base64.decode(photoData, Base64.DEFAULT)
+                            }.getOrNull()
+                            else -> null
+                        }
+                    }
+                    val hasAnyPhoto = previewModel != null || photoPath.isNotBlank()
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ext.subtleSurface,
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surface),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSavingPhoto) {
+                                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                                } else if (previewModel != null) {
+                                    AsyncImage(
+                                        model = previewModel,
+                                        contentDescription = "পণ্যের ছবি",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Outlined.AddPhotoAlternate,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = if (hasAnyPhoto) "পণ্যের ছবি যুক্ত হয়েছে" else "পণ্যের ছবি (ঐচ্ছিক)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            photoPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .height(36.dp)
+                                            .testTag("pick_product_photo_btn")
+                                    ) {
+                                        Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            if (hasAnyPhoto) "বদলান" else "ছবি যোগ করুন",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                    if (hasAnyPhoto) {
+                                        IconButton(
+                                            onClick = {
+                                                photoPath = ""
+                                                photoData = ""
+                                            },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.DeleteOutline,
+                                                contentDescription = "ছবি মুছুন",
+                                                tint = ext.danger,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("পণ্যের নাম *") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("product_name_input")
+                    )
+                }
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ExposedDropdownMenuBox(
+                            expanded = catExpanded,
+                            onExpandedChange = { catExpanded = !catExpanded },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            OutlinedTextField(
+                                value = category,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("ক্যাটাগরি") },
+                                placeholder = { Text("ক্যাটাগরি সিলেক্ট/যোগ করুন") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = catExpanded) },
+                                modifier = Modifier.menuAnchor().fillMaxWidth()
+                            )
+                            ExposedDropdownMenu(
+                                expanded = catExpanded,
+                                onDismissRequest = { catExpanded = false }
+                            ) {
+                                categories.forEach { cat ->
+                                    val tagObj = categoryTags.firstOrNull { it.name == cat }
+                                    DropdownMenuItem(
+                                        text = { Text(cat) },
+                                        trailingIcon = if (tagObj != null) {
+                                            {
+                                                IconButton(
+                                                    onClick = {
+                                                        onDeleteCatalogTag(tagObj.id)
+                                                        if (category == cat) category = ""
+                                                    },
+                                                    modifier = Modifier.size(32.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.DeleteOutline,
+                                                        contentDescription = "$cat ডিলিট",
+                                                        tint = ext.danger,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            category = cat
+                                            catExpanded = false
+                                        }
+                                    )
+                                }
+                                if (category.isNotBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text("ক্যাটাগরি ছাড়া রাখুন", color = ext.mutedText) },
+                                        onClick = {
+                                            category = ""
+                                            catExpanded = false
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "+ নতুন ক্যাটাগরি যোগ করুন",
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    onClick = {
+                                        catExpanded = false
+                                        newTagKind = "CATEGORY"
+                                        newTagInput = ""
+                                    }
+                                )
+                            }
+                        }
+                        FilledTonalIconButton(
+                            onClick = {
+                                newTagKind = "CATEGORY"
+                                newTagInput = ""
+                            }
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = "নতুন ক্যাটাগরি যোগ")
+                        }
+                    }
+                }
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ExposedDropdownMenuBox(
+                            expanded = brandExpanded,
+                            onExpandedChange = { brandExpanded = !brandExpanded },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            OutlinedTextField(
+                                value = brand,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("ব্র্যান্ড") },
+                                placeholder = { Text("ব্র্যান্ড সিলেক্ট/যোগ করুন") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = brandExpanded) },
+                                modifier = Modifier.menuAnchor().fillMaxWidth()
+                            )
+                            ExposedDropdownMenu(
+                                expanded = brandExpanded,
+                                onDismissRequest = { brandExpanded = false }
+                            ) {
+                                brands.forEach { br ->
+                                    val tagObj = brandTags.firstOrNull { it.name == br }
+                                    DropdownMenuItem(
+                                        text = { Text(br) },
+                                        trailingIcon = if (tagObj != null) {
+                                            {
+                                                IconButton(
+                                                    onClick = {
+                                                        onDeleteCatalogTag(tagObj.id)
+                                                        if (brand == br) brand = ""
+                                                    },
+                                                    modifier = Modifier.size(32.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.DeleteOutline,
+                                                        contentDescription = "$br ডিলিট",
+                                                        tint = ext.danger,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            brand = br
+                                            brandExpanded = false
+                                        }
+                                    )
+                                }
+                                if (brand.isNotBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text("ব্র্যান্ড ছাড়া রাখুন", color = ext.mutedText) },
+                                        onClick = {
+                                            brand = ""
+                                            brandExpanded = false
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "+ নতুন ব্র্যান্ড যোগ করুন",
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    onClick = {
+                                        brandExpanded = false
+                                        newTagKind = "BRAND"
+                                        newTagInput = ""
+                                    }
+                                )
+                            }
+                        }
+                        FilledTonalIconButton(
+                            onClick = {
+                                newTagKind = "BRAND"
+                                newTagInput = ""
+                            }
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = "নতুন ব্র্যান্ড যোগ")
+                        }
+                    }
+                }
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ExposedDropdownMenuBox(
+                            expanded = unitExpanded,
+                            onExpandedChange = { unitExpanded = !unitExpanded },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            OutlinedTextField(
+                                value = stockUnit,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("স্টক ইউনিট") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = unitExpanded) },
+                                modifier = Modifier.menuAnchor().fillMaxWidth()
+                            )
+                            ExposedDropdownMenu(
+                                expanded = unitExpanded,
+                                onDismissRequest = { unitExpanded = false }
+                            ) {
+                                units.forEach { u ->
+                                    DropdownMenuItem(
+                                        text = { Text(u) },
+                                        onClick = {
+                                            stockUnit = u
+                                            unitExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        FilledTonalIconButton(
+                            onClick = {
+                                newTagKind = "UNIT"
+                                newTagInput = ""
+                            }
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = "নতুন ইউনিট যোগ")
+                        }
+                    }
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = purchaseStr,
+                            onValueChange = { purchaseStr = it },
+                            label = { Text("ক্রয় মূল্য (৳)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f).testTag("product_purchase_price_input")
+                        )
+                        OutlinedTextField(
+                            value = sellingStr,
+                            onValueChange = { sellingStr = it },
+                            label = { Text("বিক্রয় মূল্য (৳)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f).testTag("product_selling_price_input")
+                        )
+                    }
+                    if (purchaseVal > 0.0 && sellingVal > 0.0) {
+                        val profit = sellingVal - purchaseVal
+                        Text(
+                            text = if (profit >= 0) {
+                                "প্রতি $stockUnit সম্ভাব্য লাভ: ${BengaliFormat.formatTaka(profit)}"
+                            } else {
+                                "প্রতি $stockUnit লোকসান: ${BengaliFormat.formatTaka(-profit)}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (profit >= 0) ext.success else ext.danger,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+                item {
+                    OutlinedTextField(
+                        value = stockStr,
+                        onValueChange = { stockStr = it },
+                        label = { Text("বর্তমান স্টক ($stockUnit)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth().testTag("product_stock_input")
+                    )
+                }
+                item {
+                    OutlinedTextField(
+                        value = details,
+                        onValueChange = { details = it },
+                        label = { Text("পণ্যের বিবরণ (ঐচ্ছিক)") },
+                        placeholder = { Text("সাইজ, ওজন, মান বা দামের বিস্তারিত লিখুন...") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth().testTag("product_details_input")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (name.isNotBlank()) {
+                        onSave(
+                            ProductEntity(
+                                id = existing?.id ?: 0L,
+                                name = name.trim(),
+                                category = category.trim(),
+                                brand = brand.trim(),
+                                stockUnit = stockUnit.ifBlank { "পিস" },
+                                purchasePrice = purchaseVal,
+                                sellingPrice = sellingVal,
+                                stock = BengaliFormat.parseAmount(stockStr),
+                                details = details.trim(),
+                                photoPath = photoPath,
+                                photoData = photoData
+                            )
+                        )
+                    }
+                },
+                enabled = name.isNotBlank(),
+                modifier = Modifier.testTag("save_product_btn")
+            ) { Text("সংরক্ষণ") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("বাতিল") }
+        }
+    )
+
+    if (newTagKind != null) {
+        val label = when (newTagKind) {
+            "CATEGORY" -> "নতুন ক্যাটাগরি"
+            "BRAND" -> "নতুন ব্র্যান্ড"
+            else -> "নতুন স্টক ইউনিট"
+        }
+        AlertDialog(
+            onDismissRequest = { newTagKind = null },
+            title = { Text("$label যোগ করুন") },
+            text = {
+                OutlinedTextField(
+                    value = newTagInput,
+                    onValueChange = { newTagInput = it },
+                    label = { Text("$label নাম *") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = newTagInput.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onAddCatalogTag(newTagKind!!, trimmed)
+                            when (newTagKind) {
+                                "CATEGORY" -> category = trimmed
+                                "BRAND" -> brand = trimmed
+                                else -> stockUnit = trimmed
+                            }
+                            newTagKind = null
+                        }
+                    },
+                    enabled = newTagInput.isNotBlank()
+                ) { Text("যোগ করুন") }
+            },
+            dismissButton = {
+                TextButton(onClick = { newTagKind = null }) { Text("বাতিল") }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PurchaseScreen(
+    products: List<ProductEntity>,
+    suppliers: List<SupplierEntity>,
+    purchases: List<PurchaseEntity>,
+    onBack: () -> Unit,
+    onRecordPurchase: (
+        productId: Long,
+        quantity: Double,
+        unitCost: Double,
+        supplierName: String,
+        note: String
+    ) -> Unit
+) {
+    val ext = LocalDragonColors.current
+    var selectedProduct by remember(products) { mutableStateOf(products.firstOrNull()) }
+    var productExpanded by remember { mutableStateOf(false) }
+    var qtyStr by remember { mutableStateOf("10") }
+    var costStr by remember(selectedProduct) { mutableStateOf(selectedProduct?.purchasePrice?.toString() ?: "") }
+    var supplierName by remember { mutableStateOf(suppliers.firstOrNull()?.name ?: "") }
+    var note by remember { mutableStateOf("") }
+
+    Scaffold(
+        topBar = {
+            DragonSubTopBar(
+                title = "পণ্য ক্রয় ও স্টক ইন",
+                subtitle = "স্টক বৃদ্ধি ও ক্রয় দর আপডেট",
+                onBack = onBack
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(MaterialTheme.colorScheme.background),
+            contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                SmoothReveal(index = 0) {
+                DragonCard {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("নতুন ক্রয় এন্ট্রি", style = MaterialTheme.typography.titleMedium)
+
+                        ExposedDropdownMenuBox(
+                            expanded = productExpanded,
+                            onExpandedChange = { productExpanded = !productExpanded }
+                        ) {
+                            OutlinedTextField(
+                                value = selectedProduct?.let { "${it.name} (স্টক: ${BengaliFormat.formatNumber(it.stock)} ${it.stockUnit})" } ?: "পণ্য নির্বাচন করুন",
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("পণ্য") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = productExpanded) },
+                                modifier = Modifier.menuAnchor().fillMaxWidth()
+                            )
+                            ExposedDropdownMenu(
+                                expanded = productExpanded,
+                                onDismissRequest = { productExpanded = false }
+                            ) {
+                                products.forEach { p ->
+                                    DropdownMenuItem(
+                                        text = { Text("${p.name} • স্টক ${BengaliFormat.formatNumber(p.stock)} ${p.stockUnit}") },
+                                        onClick = {
+                                            selectedProduct = p
+                                            costStr = p.purchasePrice.toString()
+                                            productExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = qtyStr,
+                                onValueChange = { qtyStr = it },
+                                label = { Text("পরিমাণ (${selectedProduct?.stockUnit ?: "পিস"})") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = costStr,
+                                onValueChange = { costStr = it },
+                                label = { Text("নতুন ক্রয় দর (৳)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        val q = BengaliFormat.parseAmount(qtyStr)
+                        val c = BengaliFormat.parseAmount(costStr)
+                        Text(
+                            "মোট ক্রয় মূল্য: ${BengaliFormat.formatTaka(q * c)}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+
+                        OutlinedTextField(
+                            value = supplierName,
+                            onValueChange = { supplierName = it },
+                            label = { Text("সাপ্লায়ারের নাম (ঐচ্ছিক)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = note,
+                            onValueChange = { note = it },
+                            label = { Text("নোট / ইনভয়েস নং") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Button(
+                            onClick = {
+                                val prod = selectedProduct ?: return@Button
+                                val qty = BengaliFormat.parseAmount(qtyStr)
+                                val cost = BengaliFormat.parseAmount(costStr)
+                                if (qty > 0.0) {
+                                    onRecordPurchase(prod.id, qty, cost, supplierName, note)
+                                    note = ""
+                                }
+                            },
+                            enabled = selectedProduct != null && BengaliFormat.parseAmount(qtyStr) > 0.0,
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) {
+                            Icon(Icons.Filled.AddShoppingCart, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("ক্রয় সম্পন্ন ও স্টক যোগ করুন")
+                        }
+                    }
+                }
+                }
+            }
+
+            item {
+                SmoothReveal(index = 1) {
+                Text("সাম্প্রতিক ক্রয়ের তালিকা", style = MaterialTheme.typography.titleMedium)
+                }
+            }
+
+            if (purchases.isEmpty()) {
+                item {
+                    EmptyStateView(
+                        icon = Icons.Outlined.ShoppingCart,
+                        title = "কোনো ক্রয় ইতিহাস নেই",
+                        subtitle = "উপর থেকে নতুন ক্রয় এন্ট্রি করুন"
+                    )
+                }
+            } else {
+                itemsIndexed(purchases, key = { _, pu -> pu.id }) { idx, pu ->
+                    val cardNode: @Composable () -> Unit = {
+                    DragonCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(pu.productName, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "${pu.supplierName.ifBlank { "সরাসরি ক্রয়" }} • ${BengaliFormat.formatDateTime(pu.timestamp)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.mutedText
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    "+${BengaliFormat.formatNumber(pu.quantity)} × ${BengaliFormat.formatTaka(pu.unitCost)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.success
+                                )
+                                Text(
+                                    BengaliFormat.formatTaka(pu.totalCost),
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                            }
+                        }
+                    }
+                    }
+                    if (idx < 6) {
+                        SmoothReveal(index = (idx + 2).coerceAtMost(7)) { cardNode() }
+                    } else {
+                        cardNode()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CatalogScreen(
+    products: List<ProductEntity>,
+    catalogTags: List<CatalogTagEntity>,
+    onBack: () -> Unit,
+    onAddTag: (kind: String, name: String) -> Unit,
+    onDeleteTag: (id: Long) -> Unit
+) {
+    val ext = LocalDragonColors.current
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=ব্র্যান্ড, 1=ক্যাটাগরি, 2=স্টক ইউনিট
+    var newTagName by remember { mutableStateOf("") }
+    var pendingDelete by remember { mutableStateOf<Pair<CatalogTagEntity, Int>?>(null) }
+
+    val kind = when (selectedTab) {
+        0 -> "BRAND"
+        1 -> "CATEGORY"
+        else -> "UNIT"
+    }
+    val kindLabel = when (selectedTab) {
+        0 -> "ব্র্যান্ড"
+        1 -> "ক্যাটাগরি"
+        else -> "স্টক ইউনিট"
+    }
+
+    val grouped = remember(products, catalogTags, selectedTab) {
+        val tagNames = catalogTags.filter { it.kind == kind }.map { it.name }.filter { it.isNotBlank() }.toMutableSet()
+        products.forEach { p ->
+            val v = when (selectedTab) {
+                0 -> p.brand.trim()
+                1 -> p.category.trim()
+                else -> p.stockUnit.trim()
+            }
+            if (v.isNotBlank()) tagNames.add(v)
+        }
+        tagNames.sorted().map { name ->
+            val matching = products.filter { p ->
+                when (selectedTab) {
+                    0 -> p.brand == name
+                    1 -> p.category == name
+                    else -> p.stockUnit == name
+                }
+            }
+            val tagEntity = catalogTags.firstOrNull { it.kind == kind && it.name == name }
+            Triple(name, matching, tagEntity)
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            DragonSubTopBar(
+                title = "ব্র্যান্ড, ক্যাটাগরি ও ইউনিট",
+                subtitle = "গ্রুপ অনুযায়ী স্টক ও পণ্যের তালিকা",
+                onBack = onBack
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            TabRow(selectedTabIndex = selectedTab) {
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("ব্র্যান্ড") })
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("ক্যাটাগরি") })
+                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("স্টক ইউনিট") })
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = newTagName,
+                    onValueChange = { newTagName = it },
+                    label = { Text("নতুন $kindLabel নাম") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        if (newTagName.isNotBlank()) {
+                            onAddTag(kind, newTagName)
+                            newTagName = ""
+                        }
+                    },
+                    enabled = newTagName.isNotBlank(),
+                    modifier = Modifier.height(52.dp)
+                ) { Text("যোগ") }
+            }
+
+            if (grouped.isEmpty()) {
+                EmptyStateView(
+                    icon = Icons.Outlined.Category,
+                    title = "কোনো $kindLabel যুক্ত নেই",
+                    subtitle = "উপরের বক্সে নাম লিখে \"$kindLabel\" যোগ করুন"
+                )
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(grouped, key = { _, g -> g.first }) { idx, (tagName, list, tagEntity) ->
+                        val totalStock = list.sumOf { it.stock }
+                        val cardNode: @Composable () -> Unit = {
+                        DragonCard {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(tagName, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Text(
+                                            "${BengaliFormat.toBengaliDigits(list.size)}টি পণ্য • স্টক ${BengaliFormat.formatNumber(totalStock)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                    if (tagEntity != null) {
+                                        IconButton(
+                                            onClick = {
+                                                if (list.isNotEmpty()) {
+                                                    pendingDelete = tagEntity to list.size
+                                                } else {
+                                                    onDeleteTag(tagEntity.id)
+                                                }
+                                            },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.DeleteOutline,
+                                                contentDescription = "$tagName ডিলিট",
+                                                tint = ext.danger
+                                            )
+                                        }
+                                    }
+                                }
+                                if (list.isNotEmpty()) {
+                                    list.forEach { p ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text("• ${p.name}", style = MaterialTheme.typography.bodySmall)
+                                            Text(
+                                                "${BengaliFormat.formatNumber(p.stock)} ${p.stockUnit} (${BengaliFormat.formatTaka(p.sellingPrice)})",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = ext.mutedText
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Text("এখনো কোনো পণ্য যুক্ত হয়নি", style = MaterialTheme.typography.bodySmall, color = ext.mutedText)
+                                }
+                            }
+                        }
+                        }
+                        if (idx < 6) {
+                            SmoothReveal(index = idx) { cardNode() }
+                        } else {
+                            cardNode()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (pendingDelete != null) {
+        val (tag, count) = pendingDelete!!
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("\"${tag.name}\" মুছে ফেলবেন?") },
+            text = {
+                Text("এই $kindLabel ${BengaliFormat.toBengaliDigits(count)}টি পণ্যে যুক্ত আছে। মুছে ফেললে ওই পণ্যগুলো থেকে এটি সরে যাবে।")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteTag(tag.id)
+                        pendingDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.danger)
+                ) { Text("হ্যাঁ, মুছুন") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("না") }
+            }
+        )
+    }
+}

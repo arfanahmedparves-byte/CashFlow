@@ -1,0 +1,6 @@
+{
+  "name": "CashFlow",
+  "description": "পূর্ণাঙ্গ বাংলা POS, কাস্টমার লেজার, স্টক, অর্ডার, স্টাফ ও ব্যবসার হিসাব অ্যাপ",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

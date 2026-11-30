@@ -1,0 +1,330 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated shop owner profile and shop settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "email": { "type": "string", "description": "Google account email address." },
+        "displayName": { "type": "string", "description": "Google account display name." },
+        "photoUrl": { "type": "string", "description": "Optional Google profile photo URL." },
+        "shopName": { "type": "string", "description": "Business/shop display name." },
+        "shopPhone": { "type": "string", "description": "Business phone number." },
+        "shopAddress": { "type": "string", "description": "Business address." },
+        "darkMode": { "type": "boolean", "description": "Preferred dark mode setting." },
+        "themePrimaryHex": { "type": "string", "description": "Custom primary hex color (#RRGGBB)." },
+        "themeSecondaryHex": { "type": "string", "description": "Custom secondary hex color (#RRGGBB)." },
+        "themeAccentHex": { "type": "string", "description": "Custom accent/gradient hex color (#RRGGBB)." },
+        "themeBgHex": { "type": "string", "description": "Custom background tint hex color (#RRGGBB)." },
+        "themePhotoOpacity": { "type": "number", "description": "Theme photo visibility opacity (0.05 to 0.90)." },
+        "themePhotoTarget": { "type": "string", "enum": ["BOTH", "BACKGROUND", "HEADER"], "description": "Where the theme photo is applied." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "email", "displayName", "shopName", "shopPhone", "shopAddress", "darkMode", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Customer account and running balance.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "address": { "type": "string" },
+        "openingBalance": { "type": "number" },
+        "currentBalance": { "type": "number" },
+        "promisedPayDateMillis": { "type": "integer" },
+        "localCreatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "address", "openingBalance", "currentBalance", "localCreatedAt", "createdAt", "updatedAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Customer ledger transaction entry.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "integer" },
+        "type": { "type": "string", "enum": ["SALE", "PAYMENT", "RECEIVE", "GIVE", "ADVANCE_PAY", "OPENING_DUE"] },
+        "saleAmount": { "type": "number" },
+        "depositAmount": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "description": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "txTimestamp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "type", "saleAmount", "depositAmount", "balanceAfter", "description", "paymentMethod", "txTimestamp", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Supplier account with receivable and payable balances.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "entityType": { "type": "string", "enum": ["PERSON", "COMPANY"] },
+        "companyName": { "type": "string" },
+        "phone": { "type": "string" },
+        "address": { "type": "string" },
+        "category": { "type": "string" },
+        "notes": { "type": "string" },
+        "receivableAmount": { "type": "number" },
+        "payableAmount": { "type": "number" },
+        "localCreatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "entityType", "companyName", "phone", "address", "category", "notes", "receivableAmount", "payableAmount", "localCreatedAt", "createdAt", "updatedAt"]
+    },
+    "SupplierTransaction": {
+      "title": "SupplierTransaction",
+      "description": "Transaction log entry for a supplier.",
+      "type": "object",
+      "properties": {
+        "supplierId": { "type": "integer" },
+        "direction": { "type": "string", "enum": ["PABO", "DEBO"] },
+        "amount": { "type": "number" },
+        "description": { "type": "string" },
+        "txTimestamp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["supplierId", "direction", "amount", "description", "txTimestamp", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Inventory product with category, brand, pricing, and stock.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "brand": { "type": "string" },
+        "stockUnit": { "type": "string" },
+        "purchasePrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "stock": { "type": "number" },
+        "details": { "type": "string" },
+        "photoData": { "type": "string" },
+        "localUpdatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "brand", "stockUnit", "purchasePrice", "sellingPrice", "stock", "details", "localUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "CatalogTag": {
+      "title": "CatalogTag",
+      "description": "User-defined category, brand, or unit tag.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["BRAND", "CATEGORY", "UNIT"] },
+        "name": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kind", "name", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Completed POS sale invoice.",
+      "type": "object",
+      "properties": {
+        "invoiceNo": { "type": "string" },
+        "customerId": { "type": "integer" },
+        "customerName": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "walkIn": { "type": "boolean" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueAmount": { "type": "number" },
+        "itemsSummary": { "type": "string" },
+        "itemsJson": { "type": "string" },
+        "txTimestamp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invoiceNo", "customerName", "customerPhone", "walkIn", "subtotal", "discount", "grandTotal", "paidAmount", "dueAmount", "itemsSummary", "itemsJson", "txTimestamp", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer delivery order.",
+      "type": "object",
+      "properties": {
+        "orderNo": { "type": "string" },
+        "customerId": { "type": "integer" },
+        "customerName": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "deliveryAddress": { "type": "string" },
+        "deliveryDateMillis": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PENDING", "DELIVERED"] },
+        "totalAmount": { "type": "number" },
+        "itemsSummary": { "type": "string" },
+        "itemsJson": { "type": "string" },
+        "notes": { "type": "string" },
+        "localCreatedAt": { "type": "integer" },
+        "deliveredAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderNo", "customerName", "customerPhone", "deliveryAddress", "deliveryDateMillis", "status", "totalAmount", "itemsSummary", "itemsJson", "notes", "localCreatedAt", "createdAt", "updatedAt"]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "Stock purchase record.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "integer" },
+        "productName": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "quantity": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "note": { "type": "string" },
+        "txTimestamp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "productName", "supplierName", "quantity", "unitCost", "totalCost", "note", "txTimestamp", "createdAt", "updatedAt"]
+    },
+    "Staff": {
+      "title": "Staff",
+      "description": "Employee/staff record.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "role": { "type": "string" },
+        "phone": { "type": "string" },
+        "monthlySalary": { "type": "number" },
+        "joinedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "role", "phone", "monthlySalary", "joinedAt", "createdAt", "updatedAt"]
+    },
+    "StaffAttendance": {
+      "title": "StaffAttendance",
+      "description": "Daily staff attendance entry.",
+      "type": "object",
+      "properties": {
+        "staffId": { "type": "integer" },
+        "dateKey": { "type": "string" },
+        "status": { "type": "string", "enum": ["PRESENT", "ABSENT"] },
+        "reason": { "type": "string" },
+        "txTimestamp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staffId", "dateKey", "status", "reason", "txTimestamp", "createdAt", "updatedAt"]
+    },
+    "StaffAdvance": {
+      "title": "StaffAdvance",
+      "description": "Salary advance payment to staff.",
+      "type": "object",
+      "properties": {
+        "staffId": { "type": "integer" },
+        "amount": { "type": "number" },
+        "note": { "type": "string" },
+        "txTimestamp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staffId", "amount", "note", "txTimestamp", "createdAt", "updatedAt"]
+    },
+    "BusinessNote": {
+      "title": "BusinessNote",
+      "description": "Business note or reminder.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "tag": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "localUpdatedAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "content", "tag", "pinned", "localUpdatedAt", "createdAt", "updatedAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Business alert/notification.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "type": { "type": "string", "enum": ["DUE", "STOCK", "ORDER", "INFO"] },
+        "read": { "type": "boolean" },
+        "txTimestamp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "message", "type", "read", "txTimestamp", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Shop owner profile and app settings keyed by Google user UID."
+    },
+    "/users/{userId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer ledger accounts owned by the signed-in user."
+    },
+    "/users/{userId}/ledgerEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "Customer ledger entries owned by the signed-in user."
+    },
+    "/users/{userId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Supplier records owned by the signed-in user."
+    },
+    "/users/{userId}/supplierTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/SupplierTransaction" },
+      "description": "Supplier transactions owned by the signed-in user."
+    },
+    "/users/{userId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Product inventory owned by the signed-in user."
+    },
+    "/users/{userId}/catalogTags/{tagId}": {
+      "schema": { "$ref": "#/entities/CatalogTag" },
+      "description": "Categories, brands, and units owned by the signed-in user."
+    },
+    "/users/{userId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "POS sales owned by the signed-in user."
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Orders owned by the signed-in user."
+    },
+    "/users/{userId}/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/Purchase" },
+      "description": "Stock purchases owned by the signed-in user."
+    },
+    "/users/{userId}/staff/{staffId}": {
+      "schema": { "$ref": "#/entities/Staff" },
+      "description": "Staff directory owned by the signed-in user."
+    },
+    "/users/{userId}/staffAttendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/StaffAttendance" },
+      "description": "Staff attendance owned by the signed-in user."
+    },
+    "/users/{userId}/staffAdvances/{advanceId}": {
+      "schema": { "$ref": "#/entities/StaffAdvance" },
+      "description": "Staff salary advances owned by the signed-in user."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/BusinessNote" },
+      "description": "Business notes owned by the signed-in user."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "In-app notifications owned by the signed-in user."
+    }
+  }
+}
