@@ -40,6 +40,7 @@ import com.example.ui.theme.parseHexColor
 import com.example.ui.theme.toHexString
 import com.example.util.BengaliFormat
 import com.example.util.ImageUtils
+import com.example.util.LocalAppStrings
 import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.roundToInt
@@ -96,6 +97,7 @@ fun ThemeCustomizationScreen(
     onShowMessage: (String) -> Unit
 ) {
     val ext = LocalDragonColors.current
+    val str = LocalAppStrings.current
     val scope = rememberCoroutineScope()
 
     var selectedSlot by remember { mutableStateOf(ColorSlot.PRIMARY) }
@@ -147,8 +149,8 @@ fun ThemeCustomizationScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         DragonSubTopBar(
-            title = "থিম কাস্টমাইজেশন",
-            subtitle = "রঙ ও ছবি দিয়ে নিজের থিম তৈরি করুন",
+            title = str.themeCustomize,
+            subtitle = if (str.isEn) "Create your own theme with colors & photos" else "রঙ ও ছবি দিয়ে নিজের থিম তৈরি করুন",
             onBack = onBack,
             actions = {
                 TextButton(
@@ -158,7 +160,7 @@ fun ThemeCustomizationScreen(
                 ) {
                     Icon(Icons.Outlined.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("ডিফল্ট")
+                    Text(if (str.isEn) "Default" else "ডিফল্ট")
                 }
             }
         )
@@ -683,7 +685,10 @@ fun ThemeCustomizationScreen(
                 ) {
                     Icon(Icons.Filled.CheckCircle, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("থিম সংরক্ষণ ও প্রয়োগ করুন", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (str.isEn) "Save & Apply Theme" else "থিম সংরক্ষণ ও প্রয়োগ করুন",
+                        style = MaterialTheme.typography.titleMedium
+                    )
                 }
                 }
             }

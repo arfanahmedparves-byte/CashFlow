@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
     <string name="firestore_database_id" translatable="false">ai-studio-android-dragonen-b07f4455-7ec6-43e6-b395-d23b4f62a436</string>
+    <string name="recaptcha_site_key" translatable="false">6LdWczsuAAAAAMVKDO28GrT02mOgtqHlBKrBQVB2</string>
 </resources>

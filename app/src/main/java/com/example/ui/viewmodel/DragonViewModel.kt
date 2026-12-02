@@ -1,15 +1,37 @@
 package com.example.ui.viewmodel
 
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiAgentEngine
+import com.example.ai.AiBusinessSnapshot
+import com.example.ai.AiSelectedContact
 import com.example.data.local.*
 import com.example.data.repository.DragonRepository
 import com.example.util.BengaliFormat
 import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+
+data class AiChatMessage(
+    val id: Long,
+    val isUser: Boolean,
+    val text: String,
+    val actionSummary: String? = null,
+    val isError: Boolean = false,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+sealed interface AiUiState {
+    data object Idle : AiUiState
+    data object Loading : AiUiState
+    data class Success(val reply: String) : AiUiState
+    data class Error(val message: String) : AiUiState
+}
 
 data class DashboardSummary(
     val customerCount: Int = 0,
@@ -85,6 +107,16 @@ class DragonViewModel(
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
+    private val aiEngine by lazy { AiAgentEngine(repository) }
+    private val _aiUiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
+    val aiUiState: StateFlow<AiUiState> = _aiUiState.asStateFlow()
+
+    private val _aiMessages = MutableStateFlow<List<AiChatMessage>>(emptyList())
+    val aiMessages: StateFlow<List<AiChatMessage>> = _aiMessages.asStateFlow()
+
+    private val _selectedAiContact = MutableStateFlow<AiSelectedContact?>(null)
+    val selectedAiContact: StateFlow<AiSelectedContact?> = _selectedAiContact.asStateFlow()
+
     val summary: StateFlow<DashboardSummary> = combine(
         customers,
         sales,
@@ -138,10 +170,22 @@ class DragonViewModel(
             _isSyncing.value = true
             try {
                 repository.startCloudSyncForUser(user, viewModelScope)
+                repository.ensureAutoAttendanceAfterNoon()
             } finally {
                 _isSyncing.value = false
             }
         }
+    }
+
+    fun onAppForeground() {
+        viewModelScope.launch {
+            repository.resumeCloudSync(user, viewModelScope)
+            repository.ensureAutoAttendanceAfterNoon()
+        }
+    }
+
+    fun onAppBackground() {
+        repository.pauseCloudSync()
     }
 
     override fun onCleared() {
@@ -160,6 +204,15 @@ class DragonViewModel(
     fun toggleDarkMode() {
         viewModelScope.launch {
             repository.setDarkMode(!settings.value.isDarkMode)
+        }
+    }
+
+    fun setAppLanguage(lang: String) {
+        viewModelScope.launch {
+            repository.setAppLanguage(lang)
+            _snackbarEvents.tryEmit(
+                if (lang == "en") "Language switched to English" else "ভাষা বাংলায় পরিবর্তন করা হয়েছে"
+            )
         }
     }
 
@@ -539,13 +592,39 @@ class DragonViewModel(
         }
     }
 
+    fun updateStaff(staff: StaffEntity) {
+        viewModelScope.launch {
+            repository.updateStaff(staff)
+            _snackbarEvents.tryEmit(
+                if (BengaliFormat.isEnglish) "Staff \"${staff.name}\" updated"
+                else "স্টাফ \"${staff.name}\"-এর তথ্য আপডেট হয়েছে"
+            )
+        }
+    }
+
+    fun deleteStaff(staff: StaffEntity) {
+        viewModelScope.launch {
+            repository.deleteStaff(staff)
+            _snackbarEvents.tryEmit(
+                if (BengaliFormat.isEnglish) "Staff \"${staff.name}\" deleted"
+                else "স্টাফ \"${staff.name}\" ডিলিট করা হয়েছে"
+            )
+        }
+    }
+
+    fun ensureTodayAutoAttendance() {
+        viewModelScope.launch {
+            repository.ensureAutoAttendanceAfterNoon()
+        }
+    }
+
     fun setAttendance(staffId: Long, dateKey: String, status: String?, reason: String = "") {
         viewModelScope.launch {
             repository.setAttendance(staffId, dateKey, status, reason)
-            if (status == "ABSENT") {
-                _snackbarEvents.tryEmit("অনুপস্থিতি সংরক্ষিত হয়েছে")
-            } else if (status == "PRESENT") {
-                _snackbarEvents.tryEmit("উপস্থিতি মার্ক করা হয়েছে")
+            when (status) {
+                "ABSENT" -> _snackbarEvents.tryEmit("অনুপস্থিতি সংরক্ষিত হয়েছে")
+                "HALF_DAY" -> _snackbarEvents.tryEmit("অর্ধ দিবস উপস্থিতি সংরক্ষিত হয়েছে")
+                "PRESENT" -> _snackbarEvents.tryEmit("উপস্থিতি মার্ক করা হয়েছে")
             }
         }
     }
@@ -553,7 +632,18 @@ class DragonViewModel(
     fun addStaffAdvance(staffId: Long, amount: Double, note: String, timestamp: Long = System.currentTimeMillis()) {
         viewModelScope.launch {
             repository.addStaffAdvance(staffId, amount, note, timestamp)
-            _snackbarEvents.tryEmit("বেতন অ্যাডভান্স সংরক্ষিত হয়েছে")
+            _snackbarEvents.tryEmit(
+                if (BengaliFormat.isEnglish) "Advance saved" else "বেতন অ্যাডভান্স সংরক্ষিত হয়েছে"
+            )
+        }
+    }
+
+    fun deleteStaffAdvance(advanceId: Long) {
+        viewModelScope.launch {
+            repository.deleteStaffAdvance(advanceId)
+            _snackbarEvents.tryEmit(
+                if (BengaliFormat.isEnglish) "Advance record deleted" else "অ্যাডভান্স রেকর্ড মুছে ফেলা হয়েছে"
+            )
         }
     }
 
@@ -579,5 +669,109 @@ class DragonViewModel(
 
     fun showToastMessage(msg: String) {
         _snackbarEvents.tryEmit(msg)
+    }
+
+    fun selectAiContact(contact: AiSelectedContact?) {
+        _selectedAiContact.value = contact
+    }
+
+    fun submitAiCommand(userPrompt: String) {
+        val trimmed = userPrompt.trim()
+        if (trimmed.isBlank() || _aiUiState.value is AiUiState.Loading) return
+
+        val userMsg = AiChatMessage(
+            id = System.nanoTime(),
+            isUser = true,
+            text = trimmed
+        )
+        _aiMessages.value = _aiMessages.value + userMsg
+        _aiUiState.value = AiUiState.Loading
+
+        viewModelScope.launch {
+            val isEn = settings.value.appLanguage == "en"
+            try {
+                val outcome = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    val snapshot = AiBusinessSnapshot(
+                        shopName = settings.value.shopName,
+                        isEnglish = isEn,
+                        customers = customers.value,
+                        products = products.value,
+                        orders = orders.value,
+                        suppliers = suppliers.value,
+                        staff = staffList.value,
+                        sales = sales.value,
+                        ledgerEntries = allLedgerEntries.value,
+                        selectedContact = _selectedAiContact.value
+                    )
+                    aiEngine.processUserCommand(trimmed, snapshot)
+                }
+                val replyMsg = AiChatMessage(
+                    id = System.nanoTime(),
+                    isUser = false,
+                    text = outcome.replyText,
+                    actionSummary = outcome.actionSummary
+                )
+                _aiMessages.value = _aiMessages.value + replyMsg
+                _aiUiState.value = AiUiState.Success(outcome.replyText)
+                if (!outcome.actionSummary.isNullOrBlank()) {
+                    _snackbarEvents.tryEmit(outcome.actionSummary)
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("DragonAiAgent", "AI Agent timed out", e)
+                val errText = if (isEn) {
+                    "Request timed out after 60 seconds. Please check internet connection and try again."
+                } else {
+                    "৬০ সেকেন্ডে উত্তর পাওয়া যায়নি। ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন।"
+                }
+                _aiMessages.value = _aiMessages.value + AiChatMessage(
+                    id = System.nanoTime(),
+                    isUser = false,
+                    text = errText,
+                    isError = true
+                )
+                _aiUiState.value = AiUiState.Error(errText)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("DragonAiAgent", "AI Agent request failed", e)
+                val rawMsg = e.localizedMessage.orEmpty()
+                val lower = rawMsg.lowercase()
+                val errText = when {
+                    lower.contains("high demand") || lower.contains("503") || lower.contains("unavailable") || lower.contains("overloaded") ->
+                        if (isEn) {
+                            "AI server is temporarily busy due to high demand. Please try again in a few seconds."
+                        } else {
+                            "সার্ভারে এখন অতিরিক্ত চাপ থাকায় এআই সাময়িকভাবে ব্যস্ত আছে। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।"
+                        }
+                    lower.contains("quota") || lower.contains("429") || lower.contains("resource_exhausted") ->
+                        if (isEn) {
+                            "Too many requests right now. Please wait a moment and try again."
+                        } else {
+                            "একসাথে অনেক অনুরোধ যাওয়ায় একটু অপেক্ষা করে আবার চেষ্টা করুন।"
+                        }
+                    lower.contains("network") || lower.contains("connect") || lower.contains("host") ->
+                        if (isEn) {
+                            "Internet connection issue. Please check your connection and try again."
+                        } else {
+                            "ইন্টারনেট সংযোগে সমস্যা হচ্ছে। সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।"
+                        }
+                    else -> rawMsg.takeIf { it.isNotBlank() }
+                        ?: if (isEn) "AI request failed. Please try again." else "এআই অনুরোধ সম্পন্ন করা যায়নি। আবার চেষ্টা করুন।"
+                }
+                _aiMessages.value = _aiMessages.value + AiChatMessage(
+                    id = System.nanoTime(),
+                    isUser = false,
+                    text = errText,
+                    isError = true
+                )
+                _aiUiState.value = AiUiState.Error(errText)
+            }
+        }
+    }
+
+    fun clearAiChat() {
+        _aiMessages.value = emptyList()
+        _selectedAiContact.value = null
+        _aiUiState.value = AiUiState.Idle
     }
 }

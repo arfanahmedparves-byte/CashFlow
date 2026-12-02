@@ -1854,24 +1854,28 @@ private fun OrderEditorDialog(
     ) { result ->
         val uri = result.data?.data
         if (uri != null) {
-            val extracted = ContactHelper.extractContactFromUri(context, uri)
+            val extracted = ContactHelper.extractRichContactFromUri(context, uri)
             if (extracted != null) {
-                val pickedName = extracted.first.trim()
-                val pickedPhone = BengaliFormat.toEnglishDigits(extracted.second.trim())
+                val pickedName = extracted.name.trim()
+                val pickedPhone = BengaliFormat.toEnglishDigits(extracted.phone.trim())
+                val pickedAddress = extracted.companyOrAddress.trim()
                 val matchedExisting = customers.firstOrNull { c ->
                     (pickedPhone.isNotBlank() && BengaliFormat.toEnglishDigits(c.phone) == pickedPhone) ||
                         (pickedName.isNotBlank() && c.name.equals(pickedName, ignoreCase = true))
                 }
                 if (matchedExisting != null) {
                     selectedCustomer = matchedExisting
-                    if (deliveryAddress.isBlank() && matchedExisting.address.isNotBlank()) {
-                        deliveryAddress = matchedExisting.address
+                    if (deliveryAddress.isBlank()) {
+                        deliveryAddress = pickedAddress.ifBlank { matchedExisting.address }
                     }
                     phoneBookNote = "ফোন বুক থেকে \"${matchedExisting.name}\" নির্বাচিত হয়েছে"
                 } else {
                     selectedCustomer = null
                     customName = pickedName
                     customPhone = pickedPhone
+                    if (deliveryAddress.isBlank() && pickedAddress.isNotBlank()) {
+                        deliveryAddress = pickedAddress
+                    }
                     saveNewCustomerToList = true
                     phoneBookNote = "ফোন বুক থেকে তথ্য যোগ হয়েছে"
                 }

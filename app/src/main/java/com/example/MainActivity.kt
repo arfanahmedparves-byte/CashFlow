@@ -5,22 +5,15 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -29,7 +22,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -54,6 +50,8 @@ import com.example.ui.theme.DragonEnterpriseTheme
 import com.example.ui.theme.LocalDragonColors
 import com.example.ui.viewmodel.DragonViewModel
 import com.example.util.ImageUtils
+import com.example.util.LocalAppStrings
+import com.example.util.configureAppCheck
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -70,6 +68,7 @@ import java.io.File
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             AppNavigation()
@@ -87,7 +86,6 @@ internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 
 @Composable
 fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
-    var showSplash by rememberSaveable { mutableStateOf(true) }
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
 
@@ -96,21 +94,8 @@ fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
             key(user.uid) {
                 DragonEnterpriseApp(user = user)
             }
-        } else if (!showSplash) {
+        } else {
             AuthScreen(onAuthSuccess = { /* authStateFlow updates automatically */ })
-        }
-
-        if (showSplash) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {}
-            ) {
-                SplashAnimationScreen(onFinished = { showSplash = false })
-            }
         }
     }
 }
@@ -151,6 +136,21 @@ fun DragonEnterpriseApp(
 ) {
     val context = LocalContext.current
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> vm.onAppForeground()
+                Lifecycle.Event.ON_STOP -> vm.onAppBackground()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val settings by vm.settings.collectAsStateWithLifecycle()
 
@@ -189,20 +189,21 @@ private fun MainAppShell(
         }
     }
 
-    val bottomTabs = remember {
+    val s = LocalAppStrings.current
+    val bottomTabs = remember(s) {
         listOf(
-            BottomTabItem("হিসাব পে", Icons.Filled.Payments, Icons.Outlined.Payments, Routes.HISAB_PAY),
-            BottomTabItem("নোট", Icons.Filled.EditNote, Icons.Outlined.EditNote, Routes.NOTES),
-            BottomTabItem("হোম", Icons.Filled.Home, Icons.Outlined.Home, Routes.HOME),
-            BottomTabItem("ক্যাশবক্স", Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet, Routes.CASHBOX),
-            BottomTabItem("নতুন পার্টি", Icons.Filled.PersonAdd, Icons.Outlined.PersonAdd, "modal_new_party", isModalAction = true)
+            BottomTabItem(s.tabHisabPay, Icons.Filled.Payments, Icons.Outlined.Payments, Routes.HISAB_PAY),
+            BottomTabItem(s.tabAiAgent, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, Routes.AI_AGENT),
+            BottomTabItem(s.tabHome, Icons.Filled.Home, Icons.Outlined.Home, Routes.HOME),
+            BottomTabItem(s.tabCashbox, Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet, Routes.CASHBOX),
+            BottomTabItem(s.tabNewParty, Icons.Filled.PersonAdd, Icons.Outlined.PersonAdd, "modal_new_party", isModalAction = true)
         )
     }
 
     val showBottomBar = currentRoute in setOf(
         Routes.HOME,
         Routes.HISAB_PAY,
-        Routes.NOTES,
+        Routes.AI_AGENT,
         Routes.CASHBOX
     )
 
@@ -239,6 +240,7 @@ private fun MainAppShell(
                     userEmail = user.email.orEmpty(),
                     userDisplayName = user.displayName.orEmpty(),
                     onToggleDarkMode = { vm.toggleDarkMode() },
+                    onSetLanguage = { lang -> vm.setAppLanguage(lang) },
                     onUpdateShopProfile = { n, p, a -> vm.updateShopProfile(n, p, a) },
                     onSyncNow = { vm.syncNow() },
                     onNavigate = { r -> navController.navigate(r) },
@@ -306,26 +308,14 @@ private fun MainAppShell(
                     }
                 }
             ) { innerPadding ->
-                val smoothEase = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
                 NavHost(
                     navController = navController,
                     startDestination = Routes.HOME,
                     modifier = Modifier.padding(innerPadding),
-                    enterTransition = {
-                        fadeIn(tween(340, easing = smoothEase)) +
-                            slideInHorizontally(tween(360, easing = smoothEase)) { it / 12 }
-                    },
-                    exitTransition = {
-                        fadeOut(tween(220))
-                    },
-                    popEnterTransition = {
-                        fadeIn(tween(320, easing = smoothEase)) +
-                            slideInHorizontally(tween(340, easing = smoothEase)) { -it / 14 }
-                    },
-                    popExitTransition = {
-                        fadeOut(tween(240)) +
-                            slideOutHorizontally(tween(260, easing = smoothEase)) { it / 12 }
-                    }
+                    enterTransition = { EnterTransition.None },
+                    exitTransition = { ExitTransition.None },
+                    popEnterTransition = { EnterTransition.None },
+                    popExitTransition = { ExitTransition.None }
                 ) {
                     composable(Routes.HOME) {
                         val summary by vm.summary.collectAsStateWithLifecycle()
@@ -344,7 +334,7 @@ private fun MainAppShell(
                             onNotificationsClick = { showNotificationsSheet = true },
                             onQuickEntryClick = { showQuickEntrySheet = true },
                             onNavigate = { route ->
-                                if (route in setOf(Routes.HISAB_PAY, Routes.NOTES, Routes.CASHBOX)) {
+                                if (route in setOf(Routes.HISAB_PAY, Routes.AI_AGENT, Routes.CASHBOX)) {
                                     navigateSingleTop(route)
                                 } else {
                                     navController.navigate(route)
@@ -370,13 +360,19 @@ private fun MainAppShell(
                         )
                     }
 
-                    composable(Routes.NOTES) {
-                        val notes by vm.notes.collectAsStateWithLifecycle()
-                        BusinessNotesScreen(
-                            notes = notes,
+                    composable(Routes.AI_AGENT) {
+                        val aiMessages by vm.aiMessages.collectAsStateWithLifecycle()
+                        val aiUiState by vm.aiUiState.collectAsStateWithLifecycle()
+                        val selectedAiContact by vm.selectedAiContact.collectAsStateWithLifecycle()
+                        AiAgentScreen(
+                            messages = aiMessages,
+                            aiUiState = aiUiState,
+                            selectedContact = selectedAiContact,
+                            onSelectContact = { vm.selectAiContact(it) },
                             onBack = { navigateSingleTop(Routes.HOME) },
-                            onAddNote = { t, c, tag, p -> vm.addNote(t, c, tag, p) },
-                            onDeleteNote = { id -> vm.deleteNote(id) }
+                            onSubmitCommand = { prompt -> vm.submitAiCommand(prompt) },
+                            onClearChat = { vm.clearAiChat() },
+                            onShowMessage = { vm.showToastMessage(it) }
                         )
                     }
 
@@ -654,13 +650,37 @@ private fun MainAppShell(
                         )
                     }
 
-                    composable(Routes.TAGADA) {
-                        val customers by vm.customers.collectAsStateWithLifecycle()
-                        TagadaMessagesScreen(
-                            customers = customers,
-                            shopName = settings.shopName,
+                    composable(Routes.STAFF_ADVANCE) {
+                        val staffList by vm.staffList.collectAsStateWithLifecycle()
+                        val staffAdvances by vm.staffAdvances.collectAsStateWithLifecycle()
+                        StaffAdvanceListScreen(
+                            staffList = staffList,
+                            advanceList = staffAdvances,
                             onBack = { navController.popBackStack() },
-                            onShowMessage = { vm.showToastMessage(it) }
+                            onOpenStaffAdvance = { sid ->
+                                navController.navigate(Routes.staffAdvanceDetail(sid))
+                            },
+                            onOpenStaffModule = {
+                                navController.navigate(Routes.STAFF)
+                            }
+                        )
+                    }
+
+                    composable(
+                        route = Routes.STAFF_ADVANCE_DETAIL,
+                        arguments = listOf(navArgument("staffId") { type = NavType.LongType })
+                    ) { backStack ->
+                        val staffList by vm.staffList.collectAsStateWithLifecycle()
+                        val staffAdvances by vm.staffAdvances.collectAsStateWithLifecycle()
+                        val staffId = backStack.arguments?.getLong("staffId") ?: -1L
+                        val staff = staffList.firstOrNull { it.id == staffId }
+                        StaffAdvanceDetailScreen(
+                            staff = staff,
+                            advanceList = staffAdvances,
+                            settings = settings,
+                            onBack = { navController.popBackStack() },
+                            onAddAdvance = { sid, amt, n, ts -> vm.addStaffAdvance(sid, amt, n, ts) },
+                            onDeleteAdvance = { advId -> vm.deleteStaffAdvance(advId) }
                         )
                     }
 
@@ -717,9 +737,11 @@ private fun MainAppShell(
                             attendanceList = staffAttendance,
                             advanceList = staffAdvances,
                             onBack = { navController.popBackStack() },
+                            onEnsureAutoAttendance = { vm.ensureTodayAutoAttendance() },
                             onAddStaff = { n, r, p, s -> vm.addStaff(n, r, p, s) },
-                            onSetAttendance = { sid, dKey, st, rsn -> vm.setAttendance(sid, dKey, st, rsn) },
-                            onAddAdvance = { sid, amt, n, ts -> vm.addStaffAdvance(sid, amt, n, ts) }
+                            onUpdateStaff = { st -> vm.updateStaff(st) },
+                            onDeleteStaff = { st -> vm.deleteStaff(st) },
+                            onSetAttendance = { sid, dKey, st, rsn -> vm.setAttendance(sid, dKey, st, rsn) }
                         )
                     }
 

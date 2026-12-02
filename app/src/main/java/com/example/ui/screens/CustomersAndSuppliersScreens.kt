@@ -40,6 +40,7 @@ import com.example.data.local.SupplierTransactionEntity
 import com.example.ui.components.*
 import com.example.ui.theme.LocalDragonColors
 import com.example.util.BengaliFormat
+import com.example.util.LocalAppStrings
 import com.example.util.PrintHelper
 
 @Composable
@@ -54,6 +55,7 @@ fun CustomersScreen(
     onShowMessage: (String) -> Unit
 ) {
     val ext = LocalDragonColors.current
+    val s = LocalAppStrings.current
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
     var filterMode by remember { mutableStateOf("ALL") } // ALL, DUE, PAID
@@ -108,27 +110,32 @@ fun CustomersScreen(
     Scaffold(
         topBar = {
             DragonSubTopBar(
-                title = "কাস্টমার তালিকা",
+                title = s.modCustomers,
                 onBack = onBack,
                 actions = {
                     Box {
                         IconButton(onClick = { showOverflowMenu = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "আরও অপশন", tint = Color.White)
+                            Icon(Icons.Filled.MoreVert, contentDescription = if (s.isEn) "More options" else "আরও অপশন", tint = Color.White)
                         }
                         DropdownMenu(
                             expanded = showOverflowMenu,
                             onDismissRequest = { showOverflowMenu = false }
                         ) {
                             DropdownMenuItem(
-                                text = { Text("পিডিএফ ডাউনলোড করুন") },
+                                text = { Text(if (s.isEn) "Download PDF" else "পিডিএফ ডাউনলোড করুন") },
                                 leadingIcon = { Icon(Icons.Outlined.PictureAsPdf, contentDescription = null) },
                                 onClick = {
                                     showOverflowMenu = false
-                                    pdfSaverLauncher.launch("কাস্টমার_তালিকা_রিপোর্ট.pdf")
+                                    pdfSaverLauncher.launch("customers_report.pdf")
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text(if (sortByDue) "সাম্প্রতিক অনুযায়ী সাজান" else "বাকি অনুযায়ী সাজান") },
+                                text = {
+                                    Text(
+                                        if (sortByDue) (if (s.isEn) "Sort by Recent" else "সাম্প্রতিক অনুযায়ী সাজান")
+                                        else (if (s.isEn) "Sort by Due" else "বাকি অনুযায়ী সাজান")
+                                    )
+                                },
                                 leadingIcon = { Icon(Icons.Outlined.Sort, contentDescription = null) },
                                 onClick = {
                                     sortByDue = !sortByDue
@@ -144,7 +151,7 @@ fun CustomersScreen(
             ExtendedFloatingActionButton(
                 onClick = { showAddDialog = true },
                 icon = { Icon(Icons.Filled.PersonAdd, contentDescription = null) },
-                text = { Text("নতুন কাস্টমার") },
+                text = { Text(if (s.isEn) "New Customer" else "নতুন কাস্টমার") },
                 shape = RoundedCornerShape(28.dp),
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = Color.White,
@@ -177,7 +184,7 @@ fun CustomersScreen(
                         modifier = Modifier.clickable { filterMode = "ALL" }
                     ) {
                         Text(
-                            text = "সব ($allCount)",
+                            text = "${if (s.isEn) "All" else "সব"} ($allCount)",
                             style = MaterialTheme.typography.labelLarge,
                             color = if (filterMode == "ALL") Color.White else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
@@ -190,7 +197,7 @@ fun CustomersScreen(
                         modifier = Modifier.clickable { filterMode = if (filterMode == "DUE") "ALL" else "DUE" }
                     ) {
                         Text(
-                            text = "বাকি (${BengaliFormat.toBengaliDigits(customers.count { it.currentBalance > 0.005 })})",
+                            text = "${s.dueLabel} (${BengaliFormat.toBengaliDigits(customers.count { it.currentBalance > 0.005 })})",
                             style = MaterialTheme.typography.labelLarge,
                             color = if (filterMode == "DUE") Color.White else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
@@ -249,7 +256,7 @@ fun CustomersScreen(
                         Spacer(Modifier.width(10.dp))
                         Box(modifier = Modifier.weight(1f)) {
                             if (query.isEmpty()) {
-                                Text("খুঁজুন", color = ext.mutedText, style = MaterialTheme.typography.bodyLarge)
+                                Text(if (s.isEn) "Search" else "খুঁজুন", color = ext.mutedText, style = MaterialTheme.typography.bodyLarge)
                             }
                             BasicTextField(
                                 value = query,
@@ -264,14 +271,14 @@ fun CustomersScreen(
                         }
                         if (query.isNotEmpty()) {
                             IconButton(onClick = { query = "" }, modifier = Modifier.size(24.dp)) {
-                                Icon(Icons.Filled.Clear, contentDescription = "মুছুন", tint = ext.mutedText, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Filled.Clear, contentDescription = s.clear, tint = ext.mutedText, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
 
                     HorizontalDivider(color = ext.cardBorder)
 
-                    // Summary Row ("মোট"  |  "৳১,৩১,০১৫ (বাকি)")
+                    // Summary Row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -280,12 +287,12 @@ fun CustomersScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "মোট",
+                            text = if (s.isEn) "Total" else "মোট",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "${BengaliFormat.formatTaka(totalDue)} (বাকি)",
+                            text = "${BengaliFormat.formatTaka(totalDue)} (${s.dueLabel})",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
                             color = ext.danger
@@ -460,6 +467,7 @@ fun SuppliersScreen(
     onDeleteSupplier: (SupplierEntity) -> Unit
 ) {
     val ext = LocalDragonColors.current
+    val str = LocalAppStrings.current
     val context = LocalContext.current
     var showSupplierModal by remember { mutableStateOf(false) }
     var editingSupplier by remember { mutableStateOf<SupplierEntity?>(null) }
@@ -472,8 +480,8 @@ fun SuppliersScreen(
     Scaffold(
         topBar = {
             DragonSubTopBar(
-                title = "সাপ্লায়ার হিসাব",
-                subtitle = "মোট ${BengaliFormat.toBengaliDigits(suppliers.size)} জন সাপ্লায়ার",
+                title = str.modSuppliers,
+                subtitle = if (str.isEn) "Total ${suppliers.size} suppliers" else "মোট ${BengaliFormat.toBengaliDigits(suppliers.size)} জন সাপ্লায়ার",
                 onBack = onBack
             )
         },
@@ -484,7 +492,7 @@ fun SuppliersScreen(
                     showSupplierModal = true
                 },
                 icon = { Icon(Icons.Filled.AddBusiness, contentDescription = null) },
-                text = { Text("নতুন সাপ্লায়ার") },
+                text = { Text(if (str.isEn) "New Supplier" else "নতুন সাপ্লায়ার") },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = Color.White,
                 modifier = Modifier.testTag("add_supplier_fab")

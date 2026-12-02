@@ -39,7 +39,8 @@ data class ShopSettings(
     val themeBgHex: String = ThemeDefaults.BG_HEX,
     val themePhotoPath: String? = null,
     val themePhotoOpacity: Float = ThemeDefaults.PHOTO_OPACITY,
-    val themePhotoTarget: String = ThemeDefaults.PHOTO_TARGET
+    val themePhotoTarget: String = ThemeDefaults.PHOTO_TARGET,
+    val appLanguage: String = "bn"
 )
 
 class PreferencesManager(private val context: Context) {
@@ -60,6 +61,8 @@ class PreferencesManager(private val context: Context) {
         val THEME_PHOTO_PATH = stringPreferencesKey("theme_photo_path")
         val THEME_PHOTO_OPACITY = floatPreferencesKey("theme_photo_opacity")
         val THEME_PHOTO_TARGET = stringPreferencesKey("theme_photo_target")
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
+        val AUTO_ATTENDANCE_KEYS = stringPreferencesKey("auto_attendance_keys")
     }
 
     val settingsFlow: Flow<ShopSettings> = context.dataStore.data.map { prefs ->
@@ -77,11 +80,35 @@ class PreferencesManager(private val context: Context) {
             themeBgHex = prefs[Keys.THEME_BG_HEX] ?: ThemeDefaults.BG_HEX,
             themePhotoPath = prefs[Keys.THEME_PHOTO_PATH]?.takeIf { it.isNotBlank() },
             themePhotoOpacity = (prefs[Keys.THEME_PHOTO_OPACITY] ?: ThemeDefaults.PHOTO_OPACITY).coerceIn(0.05f, 0.90f),
-            themePhotoTarget = prefs[Keys.THEME_PHOTO_TARGET] ?: ThemeDefaults.PHOTO_TARGET
+            themePhotoTarget = prefs[Keys.THEME_PHOTO_TARGET] ?: ThemeDefaults.PHOTO_TARGET,
+            appLanguage = prefs[Keys.APP_LANGUAGE] ?: "bn"
         )
     }
 
     suspend fun getCurrentSettings(): ShopSettings = settingsFlow.first()
+
+    suspend fun setAppLanguage(lang: String) {
+        val normalized = if (lang == "en") "en" else "bn"
+        context.dataStore.edit { it[Keys.APP_LANGUAGE] = normalized }
+    }
+
+    suspend fun getAutoAttendanceProcessedKeys(): Set<String> {
+        val raw = context.dataStore.data.first()[Keys.AUTO_ATTENDANCE_KEYS] ?: ""
+        if (raw.isBlank()) return emptySet()
+        return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    suspend fun markAutoAttendanceProcessed(keysToAdd: Collection<String>) {
+        if (keysToAdd.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val existing = (prefs[Keys.AUTO_ATTENDANCE_KEYS] ?: "")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val merged = (existing + keysToAdd).distinct().takeLast(200)
+            prefs[Keys.AUTO_ATTENDANCE_KEYS] = merged.joinToString(",")
+        }
+    }
 
     suspend fun getLastUserUid(): String? = context.dataStore.data.first()[Keys.LAST_USER_UID]
 

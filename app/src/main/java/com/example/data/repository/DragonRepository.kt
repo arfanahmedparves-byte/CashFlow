@@ -20,7 +20,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 
 object UniqueIdGenerator {
@@ -53,11 +56,18 @@ class DragonRepository(
 
     @Volatile
     private var activeUid: String? = null
-    private var syncJob: Job? = null
+    @Volatile
+    private var initialSyncCompletedUid: String? = null
+    @Volatile
+    private var isForegroundDesired: Boolean = true
+    private var writeParentJob: Job? = null
+    private var listenersJob: Job? = null
     private var cloudWriteScope: CoroutineScope? = null
     @Volatile
     private var lastSyncPrefUpdateAt: Long = 0L
     private val pendingLocalIds = ConcurrentHashMap<String, ConcurrentHashMap<Long, Long>>()
+    private val autoAttendanceMutex = Mutex()
+    private val syncLifecycleMutex = Mutex()
 
     val settings: Flow<ShopSettings> = prefs.settingsFlow
     val customers: Flow<List<CustomerEntity>> = customerDao.observeAll()
@@ -97,8 +107,40 @@ class DragonRepository(
     }
 
     suspend fun startCloudSyncForUser(user: FirebaseUser, scope: CoroutineScope) {
+        syncLifecycleMutex.withLock {
+            isForegroundDesired = true
+            startCloudSyncForUserLocked(user, scope)
+        }
+    }
+
+    suspend fun resumeCloudSync(user: FirebaseUser, scope: CoroutineScope) {
+        syncLifecycleMutex.withLock {
+            isForegroundDesired = true
+            val uid = user.uid
+            if (activeUid == uid && initialSyncCompletedUid == uid && writeParentJob?.isActive == true) {
+                attachListenersLocked(uid, scope)
+            } else {
+                startCloudSyncForUserLocked(user, scope)
+            }
+        }
+    }
+
+    fun pauseCloudSync() {
+        isForegroundDesired = false
+        listenersJob?.cancel()
+        listenersJob = null
+    }
+
+    private suspend fun startCloudSyncForUserLocked(user: FirebaseUser, scope: CoroutineScope) {
         val uid = user.uid
-        stopCloudSync()
+        if (activeUid == uid && initialSyncCompletedUid == uid && writeParentJob?.isActive == true) {
+            if (isForegroundDesired) {
+                attachListenersLocked(uid, scope)
+            }
+            return
+        }
+
+        stopCloudSyncInternal()
         activeUid = uid
 
         val previousUid = prefs.getLastUserUid()
@@ -130,10 +172,23 @@ class DragonRepository(
         prefs.setZeroStateApplied(true)
         prefs.updateLastSync(System.currentTimeMillis())
 
-        val parentJob = Job(scope.coroutineContext[Job])
-        syncJob = parentJob
-        val syncScope = CoroutineScope(scope.coroutineContext + parentJob)
-        cloudWriteScope = CoroutineScope(SupervisorJob(parentJob) + Dispatchers.IO)
+        val wJob = SupervisorJob(scope.coroutineContext[Job])
+        writeParentJob = wJob
+        cloudWriteScope = CoroutineScope(wJob + Dispatchers.IO)
+        initialSyncCompletedUid = uid
+
+        if (isForegroundDesired && activeUid == uid) {
+            attachListenersLocked(uid, scope)
+        }
+    }
+
+    private fun attachListenersLocked(uid: String, scope: CoroutineScope) {
+        if (listenersJob?.isActive == true && activeUid == uid) return
+        listenersJob?.cancel()
+
+        val lJob = Job(scope.coroutineContext[Job])
+        listenersJob = lJob
+        val syncScope = CoroutineScope(scope.coroutineContext + lJob)
 
         syncScope.launch {
             cloudSync.observeUserProfile(uid)
@@ -236,12 +291,20 @@ class DragonRepository(
         Log.w("DragonRepo", "Sync listener error on $collection: ${firestoreError?.message ?: error.message}")
     }
 
-    fun stopCloudSync() {
-        syncJob?.cancel()
-        syncJob = null
+    private fun stopCloudSyncInternal() {
+        listenersJob?.cancel()
+        listenersJob = null
+        writeParentJob?.cancel()
+        writeParentJob = null
         cloudWriteScope = null
+        initialSyncCompletedUid = null
         cloudSync.clearSessionCache()
         pendingLocalIds.clear()
+    }
+
+    fun stopCloudSync() {
+        isForegroundDesired = false
+        stopCloudSyncInternal()
     }
 
     suspend fun prepareForSignOut() = withContext(NonCancellable) {
@@ -249,6 +312,10 @@ class DragonRepository(
         activeUid = null
         prefs.setLastUserUid(null)
         clearAllTablesInternal()
+    }
+
+    suspend fun setAppLanguage(lang: String) {
+        prefs.setAppLanguage(lang)
     }
 
     suspend fun setDarkMode(enabled: Boolean) {
@@ -604,6 +671,7 @@ class DragonRepository(
             if (toDelete.isNotEmpty()) staffDao.deleteStaffByIds(toDelete)
             if (remote.isNotEmpty()) staffDao.insertAllStaff(remote)
         }
+        ensureAutoAttendanceAfterNoon()
     }
 
     private suspend fun reconcileAttendance(docs: List<DocumentSnapshot>) {
@@ -615,6 +683,7 @@ class DragonRepository(
             if (toDelete.isNotEmpty()) staffDao.deleteAttendanceByIds(toDelete)
             if (remote.isNotEmpty()) staffDao.insertAllAttendance(remote)
         }
+        ensureAutoAttendanceAfterNoon()
     }
 
     private suspend fun reconcileAdvances(docs: List<DocumentSnapshot>) {
@@ -1354,7 +1423,29 @@ class DragonRepository(
     suspend fun markOrderDelivered(order: OrderEntity, paidInFull: Boolean = true) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val items = LineItemDto.fromJson(order.itemsJson)
-        val deliveredOrder = order.copy(status = "DELIVERED", deliveredAt = now)
+
+        var effectiveCustomerId = order.customerId
+        if (!paidInFull && effectiveCustomerId == null) {
+            val cleanName = order.customerName.trim().ifBlank { "কাস্টমার" }
+            val cleanPhone = BengaliFormat.toEnglishDigits(order.customerPhone.trim())
+            val existingCustomers = customerDao.getAllOnce()
+            val matched = existingCustomers.firstOrNull { c ->
+                (cleanPhone.isNotBlank() && BengaliFormat.toEnglishDigits(c.phone) == cleanPhone) ||
+                    c.name.equals(cleanName, ignoreCase = true)
+            }
+            effectiveCustomerId = matched?.id ?: addCustomer(
+                name = cleanName,
+                phone = cleanPhone,
+                address = order.deliveryAddress.trim(),
+                openingBalance = 0.0
+            )
+        }
+
+        val deliveredOrder = order.copy(
+            customerId = effectiveCustomerId,
+            status = "DELIVERED",
+            deliveredAt = now
+        )
 
         val paid = if (paidInFull) order.totalAmount else 0.0
         val due = order.totalAmount - paid
@@ -1362,10 +1453,10 @@ class DragonRepository(
         val sale = SaleEntity(
             id = saleId,
             invoiceNo = order.orderNo,
-            customerId = order.customerId,
+            customerId = effectiveCustomerId,
             customerName = order.customerName,
             customerPhone = order.customerPhone,
-            isWalkIn = order.customerId == null,
+            isWalkIn = effectiveCustomerId == null,
             subtotal = order.totalAmount,
             discount = 0.0,
             grandTotal = order.totalAmount,
@@ -1414,6 +1505,15 @@ class DragonRepository(
                     FirestoreCloudSync.productUpdateMap(upd)
                 )
             }
+            if (effectiveCustomerId != order.customerId) {
+                cloudSync.updateOrCreateDoc(
+                    uid,
+                    CloudCollections.ORDERS,
+                    deliveredOrder.id,
+                    FirestoreCloudSync.orderCreateMap(deliveredOrder),
+                    FirestoreCloudSync.orderDetailsUpdateMap(deliveredOrder)
+                )
+            }
             cloudSync.updateOrCreateDoc(
                 uid,
                 CloudCollections.ORDERS,
@@ -1425,9 +1525,9 @@ class DragonRepository(
             cloudSync.createDoc(uid, CloudCollections.NOTIFICATIONS, notifId, FirestoreCloudSync.notificationCreateMap(notif))
         }
 
-        if (order.customerId != null) {
+        if (effectiveCustomerId != null) {
             addLedgerEntry(
-                customerId = order.customerId,
+                customerId = effectiveCustomerId,
                 type = LedgerType.SALE,
                 saleAmount = order.totalAmount,
                 depositAmount = paid,
@@ -1453,6 +1553,97 @@ class DragonRepository(
             cloudSync.createDoc(uid, CloudCollections.STAFF, staffId, FirestoreCloudSync.staffCreateMap(staff))
         }
         staffId
+    }
+
+    suspend fun updateStaff(staff: StaffEntity) = withContext(Dispatchers.IO) {
+        val clean = staff.copy(
+            name = staff.name.trim(),
+            role = staff.role.trim().ifBlank { "বিক্রয়কর্মী" },
+            phone = staff.phone.trim(),
+            monthlySalary = staff.monthlySalary.coerceAtLeast(0.0)
+        )
+        staffDao.updateStaff(clean)
+        enqueueCloudWrite { uid ->
+            cloudSync.updateOrCreateDoc(
+                uid,
+                CloudCollections.STAFF,
+                clean.id,
+                FirestoreCloudSync.staffCreateMap(clean),
+                FirestoreCloudSync.staffUpdateMap(clean)
+            )
+        }
+    }
+
+    suspend fun deleteStaff(staff: StaffEntity) = withContext(Dispatchers.IO) {
+        val attIds = staffDao.getAllAttendanceOnce().filter { it.staffId == staff.id }.map { it.id }
+        val advIds = staffDao.getAllAdvancesOnce().filter { it.staffId == staff.id }.map { it.id }
+        db.withTransaction {
+            if (attIds.isNotEmpty()) staffDao.deleteAttendanceByIds(attIds)
+            if (advIds.isNotEmpty()) staffDao.deleteAdvancesByIds(advIds)
+            staffDao.deleteStaff(staff)
+        }
+        enqueueCloudWrite { uid ->
+            attIds.forEach { cloudSync.deleteDoc(uid, CloudCollections.STAFF_ATTENDANCE, it) }
+            advIds.forEach { cloudSync.deleteDoc(uid, CloudCollections.STAFF_ADVANCES, it) }
+            cloudSync.deleteDoc(uid, CloudCollections.STAFF, staff.id)
+        }
+    }
+
+    suspend fun ensureAutoAttendanceAfterNoon() = withContext(Dispatchers.IO) {
+        val nowCal = Calendar.getInstance()
+        if (nowCal.get(Calendar.HOUR_OF_DAY) < 12) return@withContext
+        val todayKey = BengaliFormat.dateKey(
+            nowCal.get(Calendar.YEAR),
+            nowCal.get(Calendar.MONTH),
+            nowCal.get(Calendar.DAY_OF_MONTH)
+        )
+        autoAttendanceMutex.withLock {
+            val allStaff = staffDao.getAllStaffOnce()
+            if (allStaff.isEmpty()) return@withLock
+            val processed = prefs.getAutoAttendanceProcessedKeys()
+            val createdList = mutableListOf<StaffAttendanceEntity>()
+            val processedToAdd = mutableListOf<String>()
+
+            db.withTransaction {
+                for (st in allStaff) {
+                    val token = "${st.id}|$todayKey"
+                    val existing = staffDao.getAttendance(st.id, todayKey)
+                    if (existing == null && token !in processed) {
+                        val attId = UniqueIdGenerator.nextId()
+                        val att = StaffAttendanceEntity(
+                            id = attId,
+                            staffId = st.id,
+                            dateKey = todayKey,
+                            status = "PRESENT",
+                            reason = "অটো উপস্থিত (১২টার পর)",
+                            timestamp = System.currentTimeMillis()
+                        )
+                        markLocalPending(CloudCollections.STAFF_ATTENDANCE, attId)
+                        staffDao.insertAttendance(att)
+                        createdList.add(att)
+                        processedToAdd.add(token)
+                    } else if (existing != null && token !in processed) {
+                        processedToAdd.add(token)
+                    }
+                }
+            }
+
+            if (processedToAdd.isNotEmpty()) {
+                prefs.markAutoAttendanceProcessed(processedToAdd)
+            }
+            if (createdList.isNotEmpty()) {
+                enqueueCloudWrite { uid ->
+                    createdList.forEach { att ->
+                        cloudSync.createDoc(
+                            uid,
+                            CloudCollections.STAFF_ATTENDANCE,
+                            att.id,
+                            FirestoreCloudSync.attendanceCreateMap(att)
+                        )
+                    }
+                }
+            }
+        }
     }
 
     suspend fun setAttendance(
@@ -1484,6 +1675,7 @@ class DragonRepository(
                 createdAtt = attendance
             }
         }
+        prefs.markAutoAttendanceProcessed(listOf("$staffId|$dateKey"))
         enqueueCloudWrite { uid ->
             deletedId?.let { cloudSync.deleteDoc(uid, CloudCollections.STAFF_ATTENDANCE, it) }
             createdAtt?.let { att ->
@@ -1510,6 +1702,13 @@ class DragonRepository(
         staffDao.insertAdvance(adv)
         enqueueCloudWrite { uid ->
             cloudSync.createDoc(uid, CloudCollections.STAFF_ADVANCES, advId, FirestoreCloudSync.advanceCreateMap(adv))
+        }
+    }
+
+    suspend fun deleteStaffAdvance(advanceId: Long) = withContext(Dispatchers.IO) {
+        staffDao.deleteAdvanceById(advanceId)
+        enqueueCloudWrite { uid ->
+            cloudSync.deleteDoc(uid, CloudCollections.STAFF_ADVANCES, advanceId)
         }
     }
 

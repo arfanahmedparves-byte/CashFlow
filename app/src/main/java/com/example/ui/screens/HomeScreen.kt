@@ -47,6 +47,7 @@ import com.example.ui.navigation.Routes
 import com.example.ui.theme.LocalDragonColors
 import com.example.ui.viewmodel.DashboardSummary
 import com.example.util.BengaliFormat
+import com.example.util.LocalAppStrings
 import java.io.File
 
 private data class ModuleTile(
@@ -72,6 +73,7 @@ fun HomeScreen(
     onOpenCustomerLedger: (Long) -> Unit
 ) {
     val ext = LocalDragonColors.current
+    val s = LocalAppStrings.current
     val context = LocalContext.current
 
     val filteredCustomers = remember(customers, searchQuery) {
@@ -84,24 +86,24 @@ fun HomeScreen(
         }
     }
 
-    val modules = remember {
+    val modules = remember(s) {
         listOf(
-            ModuleTile("কাস্টমার", Icons.Filled.People, Routes.CUSTOMERS, Color(0xFFC44D66)),
-            ModuleTile("সাপ্লায়ার", Icons.Filled.Store, Routes.SUPPLIERS, Color(0xFF9333EA)),
-            ModuleTile("পণ্য", Icons.Filled.Inventory2, Routes.PRODUCTS, Color(0xFF0D9488)),
-            ModuleTile("বিক্রয়", Icons.Filled.PointOfSale, Routes.POS_SALE, Color(0xFF16A34A)),
-            ModuleTile("অর্ডার", Icons.Filled.ShoppingBag, Routes.ORDERS, Color(0xFFD97706)),
-            ModuleTile("ক্রয়", Icons.Filled.AddShoppingCart, Routes.PURCHASE, Color(0xFF2563EB)),
-            ModuleTile("তাগাদা মেসেজ", Icons.Filled.MarkChatUnread, Routes.TAGADA, Color(0xFFDC2626)),
-            ModuleTile("ব্র্যান্ড ও ইউনিট", Icons.Filled.Category, Routes.CATALOG, Color(0xFF7C3AED)),
-            ModuleTile("ডেলিভারি সফল", Icons.Filled.CheckCircle, Routes.DELIVERED_ORDERS, Color(0xFF059669)),
-            ModuleTile("মাসিক অর্ডার", Icons.Filled.CalendarMonth, Routes.MONTHLY_ORDERS, Color(0xFFDB2777)),
-            ModuleTile("স্টাফ ও অ্যাডভান্স", Icons.Filled.Badge, Routes.STAFF, Color(0xFF4F46E5)),
-            ModuleTile("স্টেটমেন্ট", Icons.Filled.Assessment, Routes.CASHBOX, Color(0xFF0284C7)),
-            ModuleTile("বাকি আদায়", Icons.Filled.Payments, Routes.HISAB_PAY, Color(0xFFCA8A04)),
-            ModuleTile("প্রিন্টার", Icons.Filled.Print, Routes.printer(), Color(0xFF475569)),
-            ModuleTile("ক্যালকুলেটর", Icons.Filled.Calculate, Routes.CALCULATOR, Color(0xFFA93750)),
-            ModuleTile("ব্যবসায়িক নোট", Icons.Filled.EditNote, Routes.NOTES, Color(0xFFE11D48))
+            ModuleTile(s.modCustomers, Icons.Filled.People, Routes.CUSTOMERS, Color(0xFFC44D66)),
+            ModuleTile(s.modSuppliers, Icons.Filled.Store, Routes.SUPPLIERS, Color(0xFF9333EA)),
+            ModuleTile(s.modProducts, Icons.Filled.Inventory2, Routes.PRODUCTS, Color(0xFF0D9488)),
+            ModuleTile(s.modSales, Icons.Filled.PointOfSale, Routes.POS_SALE, Color(0xFF16A34A)),
+            ModuleTile(s.modOrders, Icons.Filled.ShoppingBag, Routes.ORDERS, Color(0xFFD97706)),
+            ModuleTile(s.modPurchase, Icons.Filled.AddShoppingCart, Routes.PURCHASE, Color(0xFF2563EB)),
+            ModuleTile(s.modAdvance, Icons.Filled.MonetizationOn, Routes.STAFF_ADVANCE, Color(0xFFDC2626)),
+            ModuleTile(s.modCatalog, Icons.Filled.Category, Routes.CATALOG, Color(0xFF7C3AED)),
+            ModuleTile(s.modDelivered, Icons.Filled.CheckCircle, Routes.DELIVERED_ORDERS, Color(0xFF059669)),
+            ModuleTile(s.modMonthlyOrders, Icons.Filled.CalendarMonth, Routes.MONTHLY_ORDERS, Color(0xFFDB2777)),
+            ModuleTile(s.modStaff, Icons.Filled.Badge, Routes.STAFF, Color(0xFF4F46E5)),
+            ModuleTile(s.modStatement, Icons.Filled.Assessment, Routes.CASHBOX, Color(0xFF0284C7)),
+            ModuleTile(s.modDueCollection, Icons.Filled.Payments, Routes.HISAB_PAY, Color(0xFFCA8A04)),
+            ModuleTile(s.modPrinter, Icons.Filled.Print, Routes.printer(), Color(0xFF475569)),
+            ModuleTile(s.modCalculator, Icons.Filled.Calculate, Routes.CALCULATOR, Color(0xFFA93750)),
+            ModuleTile(s.modAiAgent, Icons.Filled.AutoAwesome, Routes.AI_AGENT, Color(0xFF7C3AED))
         )
     }
 
@@ -162,7 +164,7 @@ fun HomeScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "POS, লেজার ও ব্যবসার হিসাব • সিঙ্ক ${BengaliFormat.formatTime(settings.lastSyncMillis)}",
+                            text = "${s.homeSubtitlePrefix} • ${s.syncLabel} ${BengaliFormat.formatTime(settings.lastSyncMillis)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.85f),
                             maxLines = 1,
@@ -176,7 +178,7 @@ fun HomeScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Palette,
-                            contentDescription = "থিম কাস্টমাইজ",
+                            contentDescription = s.themeCustomize,
                             tint = Color.White
                         )
                     }
@@ -197,7 +199,7 @@ fun HomeScreen(
                             onClick = onNotificationsClick,
                             modifier = Modifier.minimumInteractiveComponentSize().testTag("notification_button")
                         ) {
-                            Icon(Icons.Filled.Notifications, contentDescription = "নোটিফিকেশন", tint = Color.White)
+                            Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = Color.White)
                         }
                     }
                 }
@@ -207,7 +209,7 @@ fun HomeScreen(
                 SmoothReveal(index = 0) {
                     Column {
                         Text(
-                            text = "সার্বিক বিবরণ",
+                            text = s.overviewTitle,
                             style = MaterialTheme.typography.labelLarge,
                             color = Color.White.copy(alpha = 0.92f),
                             modifier = Modifier.padding(horizontal = 4.dp)
@@ -220,22 +222,23 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                     SummaryMiniCard(
-                        label = "কাস্টমার",
-                        value = "${BengaliFormat.toBengaliDigits(summary.customerCount)} জন",
+                        label = s.customerLabel,
+                        value = listOf(BengaliFormat.toBengaliDigits(summary.customerCount), s.personSuffix)
+                            .filter { it.isNotBlank() }.joinToString(" "),
                         modifier = Modifier.weight(1f)
                     )
                     SummaryMiniCard(
-                        label = "বাকি বিক্রি",
+                        label = s.creditSales,
                         value = BengaliFormat.formatTaka(summary.totalCreditSales),
                         modifier = Modifier.weight(1f)
                     )
                     SummaryMiniCard(
-                        label = "নগদ বিক্রি",
+                        label = s.cashSales,
                         value = BengaliFormat.formatTaka(summary.totalCashSales),
                         modifier = Modifier.weight(1f)
                     )
                     SummaryMiniCard(
-                        label = "কালেকশন",
+                        label = s.collectionLabel,
                         value = BengaliFormat.formatTaka(summary.totalCollections),
                         modifier = Modifier.weight(1f)
                     )
@@ -274,7 +277,7 @@ fun HomeScreen(
                             }
                             Spacer(Modifier.width(8.dp))
                             Column {
-                                Text("মোট দেবো", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f))
+                                Text(s.totalPayable, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f))
                                 Text(
                                     BengaliFormat.formatTaka(summary.totalPayable),
                                     style = MaterialTheme.typography.titleMedium,
@@ -311,7 +314,7 @@ fun HomeScreen(
                             }
                             Spacer(Modifier.width(8.dp))
                             Column {
-                                Text("মোট পাবো", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f))
+                                Text(s.totalReceivable, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f))
                                 Text(
                                     BengaliFormat.formatTaka(summary.totalReceivable),
                                     style = MaterialTheme.typography.titleMedium,
@@ -346,7 +349,7 @@ fun HomeScreen(
                 ) {
                     Icon(Icons.Filled.PointOfSale, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("বিক্রি", maxLines = 1)
+                    Text(s.saleBtn, maxLines = 1)
                 }
                 FilledTonalButton(
                     onClick = { onNavigate(Routes.PURCHASE) },
@@ -356,7 +359,7 @@ fun HomeScreen(
                 ) {
                     Icon(Icons.Filled.AddShoppingCart, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("ক্রয়", maxLines = 1)
+                    Text(s.purchaseBtn, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onQuickEntryClick,
@@ -367,7 +370,7 @@ fun HomeScreen(
                 ) {
                     Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("দ্রুত এন্ট্রি", maxLines = 1)
+                    Text(s.quickEntryBtn, maxLines = 1)
                 }
             }
             }
@@ -378,7 +381,7 @@ fun HomeScreen(
             SmoothReveal(index = 2) {
             Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                 Text(
-                    text = "ব্যবসায়িক মডিউলসমূহ",
+                    text = s.businessModulesTitle,
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(bottom = 10.dp)
                 )
@@ -418,20 +421,20 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("কাস্টমার খাতা ও দ্রুত কল", style = MaterialTheme.typography.titleMedium)
+                    Text(s.customerLedgerAndCall, style = MaterialTheme.typography.titleMedium)
                     TextButton(onClick = { onNavigate(Routes.CUSTOMERS) }) {
-                        Text("সব দেখুন (${BengaliFormat.toBengaliDigits(customers.size)})")
+                        Text("${s.seeAll} (${BengaliFormat.toBengaliDigits(customers.size)})")
                     }
                 }
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = onSearchChange,
-                    placeholder = { Text("নাম বা ফোন নম্বর দিয়ে কাস্টমার খুঁজুন...") },
+                    placeholder = { Text(s.searchCustomerPlaceholder) },
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { onSearchChange("") }) {
-                                Icon(Icons.Filled.Clear, contentDescription = "মুছুন")
+                                Icon(Icons.Filled.Clear, contentDescription = s.clear)
                             }
                         }
                     },
@@ -453,7 +456,7 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxWidth().padding(24.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("কোনো কাস্টমার পাওয়া যায়নি", color = ext.mutedText)
+                        Text(s.noCustomerFound, color = ext.mutedText)
                     }
                 }
                 }
@@ -501,9 +504,9 @@ fun HomeScreen(
                         Column(horizontalAlignment = Alignment.End) {
                             val bal = customer.currentBalance
                             val (label, color) = when {
-                                bal > 0.005 -> "বাকি ${BengaliFormat.formatTaka(bal)}" to ext.danger
-                                bal < -0.005 -> "অগ্রিম ${BengaliFormat.formatTaka(-bal)}" to ext.success
-                                else -> "পরিশোধিত" to ext.success
+                                bal > 0.005 -> "${s.dueLabel} ${BengaliFormat.formatTaka(bal)}" to ext.danger
+                                bal < -0.005 -> "${s.advanceLabel} ${BengaliFormat.formatTaka(-bal)}" to ext.success
+                                else -> s.paidLabel to ext.success
                             }
                             Text(label, style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.Bold)
                         }

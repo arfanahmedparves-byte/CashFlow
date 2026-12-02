@@ -319,6 +319,9 @@ interface StaffDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAllAdvances(advances: List<StaffAdvanceEntity>)
 
+    @Query("DELETE FROM staff_advances WHERE id = :id")
+    suspend fun deleteAdvanceById(id: Long)
+
     @Query("DELETE FROM staff_advances WHERE id IN (:ids)")
     suspend fun deleteAdvancesByIds(ids: List<Long>)
 

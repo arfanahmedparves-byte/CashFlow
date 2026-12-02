@@ -415,6 +415,30 @@ test("Staff, Attendance, Advances, Notes & Notifications: owner CRUD succeeds; i
   );
 
   await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("staffAttendance").doc("704").set({
+      staffId: 701,
+      dateKey: "2026-11-29",
+      status: "HALF_DAY",
+      reason: "দুপুরের পর ছুটি",
+      txTimestamp: 1700000001500,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("staffAttendance").doc("705").set({
+      staffId: 701,
+      dateKey: "2026-11-30",
+      status: "INVALID_STATUS",
+      reason: "",
+      txTimestamp: 1700000001600,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("staffAdvances").doc("703").set({
       staffId: 701,
       amount: 1000,

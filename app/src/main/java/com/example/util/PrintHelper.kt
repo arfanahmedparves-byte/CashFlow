@@ -865,6 +865,137 @@ object PrintHelper {
         }
     }
 
+    fun buildStaffAdvanceMonthlyReportText(
+        shopName: String,
+        shopPhone: String,
+        staffName: String,
+        staffRole: String,
+        monthLabel: String,
+        advances: List<com.example.data.local.StaffAdvanceEntity>,
+        isEnglish: Boolean = BengaliFormat.isEnglish
+    ): String {
+        val total = advances.sumOf { it.amount }
+        val sb = StringBuilder()
+        sb.appendLine("════ $shopName ════")
+        if (shopPhone.isNotBlank()) {
+            val phonePrefix = if (isEnglish) "Phone" else "ফোন"
+            sb.appendLine("$phonePrefix: ${BengaliFormat.toEnglishDigits(shopPhone)}")
+        }
+        sb.appendLine(if (isEnglish) "Monthly Advance Report ($monthLabel)" else "মাসিক বেতন অ্যাডভান্স রিপোর্ট ($monthLabel)")
+        sb.appendLine(if (isEnglish) "Staff: $staffName ($staffRole)" else "স্টাফ: $staffName ($staffRole)")
+        sb.appendLine(
+            if (isEnglish) "Total Entries: ${advances.size} | Total: ${BengaliFormat.formatTaka(total)}"
+            else "মোট এন্ট্রি: ${BengaliFormat.toBengaliDigits(advances.size)} বার | মোট: ${BengaliFormat.formatTaka(total)}"
+        )
+        sb.appendLine("────────────────────────")
+        advances.sortedBy { it.timestamp }.forEachIndexed { idx, adv ->
+            val num = BengaliFormat.toBengaliDigits(idx + 1)
+            val dateStr = BengaliFormat.formatCompactDate(adv.timestamp)
+            val note = adv.note.ifBlank { if (isEnglish) "Salary Advance" else "বেতন অ্যাডভান্স" }
+            sb.appendLine("$num. $dateStr — $note : ${BengaliFormat.formatTaka(adv.amount)}")
+        }
+        sb.appendLine("════════════════════════")
+        sb.append(
+            if (isEnglish) "Grand Total ($monthLabel): ${BengaliFormat.formatTaka(total)}"
+            else "সর্বমোট ($monthLabel): ${BengaliFormat.formatTaka(total)}"
+        )
+        return sb.toString()
+    }
+
+    fun printStaffAdvanceMonthlyReport(
+        context: Context,
+        shopName: String,
+        shopPhone: String,
+        shopAddress: String,
+        staffName: String,
+        staffRole: String,
+        staffPhone: String,
+        monthLabel: String,
+        advances: List<com.example.data.local.StaffAdvanceEntity>,
+        isEnglish: Boolean = BengaliFormat.isEnglish
+    ) {
+        val sorted = advances.sortedBy { it.timestamp }
+        val total = sorted.sumOf { it.amount }
+        val rowsHtml = sorted.mapIndexed { idx, adv ->
+            val note = adv.note.ifBlank { if (isEnglish) "Salary Advance" else "বেতন অ্যাডভান্স" }
+            """
+            <tr>
+              <td>${BengaliFormat.toBengaliDigits(idx + 1)}</td>
+              <td>${escapeHtml(BengaliFormat.formatCompactDate(adv.timestamp))}</td>
+              <td>${escapeHtml(note)}</td>
+              <td style="text-align:right"><b>${BengaliFormat.formatTaka(adv.amount)}</b></td>
+            </tr>
+            """.trimIndent()
+        }.joinToString("\n")
+
+        val reportTitle = if (isEnglish) "Monthly Advance Report" else "মাসিক অ্যাডভান্স রিপোর্ট"
+        val staffLbl = if (isEnglish) "Staff" else "স্টাফ"
+        val phoneLbl = if (isEnglish) "Phone" else "ফোন"
+        val monthLbl = if (isEnglish) "Month" else "মাস"
+        val entriesLbl = if (isEnglish) "Entries" else "মোট এন্ট্রি"
+        val totalLbl = if (isEnglish) "Total" else "সর্বমোট"
+        val colDate = if (isEnglish) "Date" else "তারিখ"
+        val colDesc = if (isEnglish) "Description" else "বিবরণ"
+        val colAmt = if (isEnglish) "Amount" else "টাকা"
+
+        val html = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta charset="utf-8" />
+              <style>
+                body { font-family: sans-serif; color: #2d141c; padding: 16px; }
+                .header { text-align: center; border-bottom: 2px solid #c44d66; padding-bottom: 10px; margin-bottom: 14px; }
+                .brand { font-size: 20px; font-weight: bold; color: #a93750; }
+                .sub { font-size: 12px; color: #70505a; margin-top: 3px; }
+                .meta { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 14px; background: #fff6f8; padding: 10px; border-radius: 8px; border: 1px solid #efd4db; }
+                table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 12px; }
+                th { background: #c44d66; color: #fff; padding: 8px 6px; text-align: left; }
+                td { padding: 7px 6px; border-bottom: 1px solid #efd4db; }
+                tfoot td { font-weight: bold; background: #fff6f8; border-top: 1.5px solid #c44d66; color: #a93750; }
+                .footer { text-align: center; margin-top: 20px; font-size: 12px; color: #70505a; border-top: 1px dashed #c44d66; padding-top: 10px; }
+              </style>
+            </head>
+            <body>
+              <div class="header">
+                <div class="brand">${escapeHtml(shopName)}</div>
+                <div class="sub">${escapeHtml(shopAddress)} | $phoneLbl: ${BengaliFormat.toEnglishDigits(escapeHtml(shopPhone))}</div>
+              </div>
+              <div class="meta">
+                <div>
+                  <div><b>$staffLbl:</b> ${escapeHtml(staffName)} (${escapeHtml(staffRole)})</div>
+                  <div><b>$phoneLbl:</b> ${BengaliFormat.toEnglishDigits(escapeHtml(staffPhone.ifBlank { "-" }))}</div>
+                </div>
+                <div style="text-align:right">
+                  <div><b>$monthLbl:</b> ${escapeHtml(monthLabel)}</div>
+                  <div><b>$entriesLbl:</b> ${BengaliFormat.toBengaliDigits(sorted.size)}</div>
+                </div>
+              </div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>$colDate</th>
+                    <th>$colDesc</th>
+                    <th style="text-align:right">$colAmt</th>
+                  </tr>
+                </thead>
+                <tbody>$rowsHtml</tbody>
+                <tfoot>
+                  <tr>
+                    <td colspan="3">$totalLbl ($monthLabel)</td>
+                    <td style="text-align:right">${BengaliFormat.formatTaka(total)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+              <div class="footer">${escapeHtml(shopName)} — $reportTitle</div>
+            </body>
+            </html>
+        """.trimIndent()
+
+        printHtml(context, "${shopName}_${staffName}_Advance_${monthLabel}", html)
+    }
+
     private fun printHtml(context: Context, jobName: String, html: String) {
         val webView = WebView(context)
         webView.webViewClient = object : WebViewClient() {

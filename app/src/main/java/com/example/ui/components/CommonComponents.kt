@@ -61,7 +61,7 @@ import com.example.ui.theme.LocalDragonColors
 import com.example.util.BengaliFormat
 import com.example.util.ContactHelper
 import com.example.util.ImageUtils
-import kotlinx.coroutines.delay
+import com.example.util.LocalAppStrings
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Calendar
@@ -174,26 +174,32 @@ fun SmoothReveal(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    val progress = remember { Animatable(0f) }
+    val alpha = remember { Animatable(0f) }
+    val offsetY = remember { Animatable(22f) }
+
     LaunchedEffect(Unit) {
-        val staggerMs = (index.coerceIn(0, 10) * 75L)
-        if (staggerMs > 0L) delay(staggerMs)
-        progress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(
-                durationMillis = 520,
-                easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+        val delayMs = index.coerceIn(0, 8) * 65L
+        if (delayMs > 0L) {
+            kotlinx.coroutines.delay(delayMs)
+        }
+        launch {
+            alpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
             )
-        )
+        }
+        launch {
+            offsetY.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 520, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
+            )
+        }
     }
+
     Box(
         modifier = modifier.graphicsLayer {
-            val p = progress.value
-            alpha = p
-            translationY = (1f - p) * 24.dp.toPx()
-            val scale = 0.965f + (0.035f * p)
-            scaleX = scale
-            scaleY = scale
+            this.alpha = alpha.value
+            this.translationY = offsetY.value
         }
     ) {
         content()
@@ -782,6 +788,7 @@ fun DragonDrawerContent(
     userEmail: String,
     userDisplayName: String,
     onToggleDarkMode: () -> Unit,
+    onSetLanguage: (String) -> Unit,
     onUpdateShopProfile: (String, String, String) -> Unit,
     onSyncNow: () -> Unit,
     onNavigate: (String) -> Unit,
@@ -790,6 +797,7 @@ fun DragonDrawerContent(
 ) {
     val context = LocalContext.current
     val ext = LocalDragonColors.current
+    val s = LocalAppStrings.current
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showShopEditor by remember { mutableStateOf(false) }
 
@@ -824,7 +832,7 @@ fun DragonDrawerContent(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Image(
                         painter = painterResource(id = R.drawable.app_icon_logo),
-                        contentDescription = "CashFlow লোগো",
+                        contentDescription = "CashFlow Logo",
                         modifier = Modifier
                             .size(56.dp)
                             .clip(CircleShape),
@@ -864,7 +872,7 @@ fun DragonDrawerContent(
                         )
                     }
                     Text(
-                        "ক্লাউড সিঙ্ক: ${BengaliFormat.formatTime(settings.lastSyncMillis)}",
+                        "${s.cloudSyncLabel}: ${BengaliFormat.formatTime(settings.lastSyncMillis)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.78f)
                     )
@@ -883,7 +891,7 @@ fun DragonDrawerContent(
             Spacer(Modifier.height(10.dp))
 
             NavigationDrawerItem(
-                label = { Text("ডার্ক মোড") },
+                label = { Text(s.darkMode) },
                 selected = false,
                 onClick = onToggleDarkMode,
                 icon = {
@@ -902,7 +910,62 @@ fun DragonDrawerContent(
             )
 
             NavigationDrawerItem(
-                label = { Text("থিম ও রঙ কাস্টমাইজ") },
+                label = { Text(s.languageMenu) },
+                selected = false,
+                onClick = {
+                    onSetLanguage(if (settings.appLanguage == "en") "bn" else "en")
+                },
+                icon = {
+                    Icon(Icons.Outlined.Language, contentDescription = null)
+                },
+                badge = {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = ext.subtleSurface,
+                        border = BorderStroke(1.dp, ext.cardBorder)
+                    ) {
+                        Row(modifier = Modifier.padding(2.dp)) {
+                            val isEn = settings.appLanguage == "en"
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (!isEn) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                modifier = Modifier
+                                    .clickable { onSetLanguage("bn") }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("lang_bn_btn")
+                            ) {
+                                Text(
+                                    text = "বাংলা",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (!isEn) Color.White else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isEn) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                modifier = Modifier
+                                    .clickable { onSetLanguage("en") }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("lang_en_btn")
+                            ) {
+                                Text(
+                                    text = "EN",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isEn) Color.White else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .padding(NavigationDrawerItemDefaults.ItemPadding)
+                    .testTag("language_drawer_item")
+            )
+
+            NavigationDrawerItem(
+                label = { Text(s.themeCustomize) },
                 selected = false,
                 onClick = {
                     onCloseDrawer()
@@ -915,7 +978,7 @@ fun DragonDrawerContent(
             )
 
             NavigationDrawerItem(
-                label = { Text("দোকানের তথ্য পরিবর্তন") },
+                label = { Text(s.shopProfileEdit) },
                 selected = false,
                 onClick = { showShopEditor = true },
                 icon = { Icon(Icons.Outlined.Storefront, contentDescription = null) },
@@ -923,7 +986,7 @@ fun DragonDrawerContent(
             )
 
             NavigationDrawerItem(
-                label = { Text("দ্রুত ক্লাউড সিঙ্ক করুন") },
+                label = { Text(s.quickCloudSync) },
                 selected = false,
                 onClick = {
                     onSyncNow()
@@ -934,7 +997,7 @@ fun DragonDrawerContent(
             )
 
             NavigationDrawerItem(
-                label = { Text("ইনভয়েস প্রিন্টার") },
+                label = { Text(s.invoicePrinter) },
                 selected = false,
                 onClick = {
                     onCloseDrawer()
@@ -947,7 +1010,7 @@ fun DragonDrawerContent(
             HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp, horizontal = 16.dp))
 
             NavigationDrawerItem(
-                label = { Text("সাইন আউট করুন", fontWeight = FontWeight.Medium) },
+                label = { Text(s.signOut, fontWeight = FontWeight.Medium) },
                 selected = false,
                 onClick = { showSignOutConfirm = true },
                 icon = { Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null) },
@@ -959,7 +1022,7 @@ fun DragonDrawerContent(
             HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp, horizontal = 16.dp))
 
             Text(
-                text = "সাপোর্ট ও যোগাযোগ",
+                text = s.supportContact,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 color = ext.mutedText,
@@ -981,19 +1044,19 @@ fun DragonDrawerContent(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Person,
-                        contentDescription = "ডেভলপার",
+                        contentDescription = s.developerLabel,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "ডেভলপার",
+                            text = s.developerLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = ext.mutedText
                         )
                         Text(
-                            text = "আরফান আহমেদ পারভেজ",
+                            text = s.developerName,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -1025,14 +1088,14 @@ fun DragonDrawerContent(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Chat,
-                        contentDescription = "হোয়াটসঅ্যাপ সাপোর্ট",
+                        contentDescription = s.whatsappSupport,
                         tint = Color(0xFF16A34A),
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "হোয়াটসঅ্যাপ সাপোর্ট",
+                            text = s.whatsappSupport,
                             style = MaterialTheme.typography.labelSmall,
                             color = ext.mutedText
                         )
@@ -1112,7 +1175,7 @@ fun DragonDrawerContent(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "উৎসর্গ: আনাবিয়া তাইফা",
+                        text = s.dedicationText,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary

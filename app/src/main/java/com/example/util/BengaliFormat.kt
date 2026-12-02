@@ -8,6 +8,9 @@ import kotlin.math.abs
 import kotlin.math.roundToLong
 
 object BengaliFormat {
+    @Volatile
+    var isEnglish: Boolean = false
+
     private val banglaDigits = charArrayOf('০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯')
 
     private val banglaMonths = arrayOf(
@@ -15,14 +18,26 @@ object BengaliFormat {
         "জুলাই", "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর", "ডিসেম্বর"
     )
 
+    private val englishMonths = arrayOf(
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"
+    )
+
     private val banglaMonthsShort = arrayOf(
         "জানু", "ফেব্রু", "মার্চ", "এপ্রি", "মে", "জুন",
         "জুলা", "আগ", "সেপ্টে", "অক্টো", "নভে", "ডিসে"
     )
 
+    private val englishMonthsShort = arrayOf(
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    )
+
     private val banglaWeekDaysShort = arrayOf("রবি", "সোম", "মঙ্গল", "বুধ", "বৃহঃ", "শুক্র", "শনি")
+    private val englishWeekDaysShort = arrayOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 
     fun toBengaliDigits(input: String): String {
+        if (isEnglish) return toEnglishDigits(input)
         val sb = StringBuilder(input.length)
         for (ch in input) {
             if (ch in '0'..'9') {
@@ -107,7 +122,8 @@ object BengaliFormat {
     fun formatDate(millis: Long): String {
         val cal = Calendar.getInstance().apply { timeInMillis = millis }
         val day = toBengaliDigits(cal.get(Calendar.DAY_OF_MONTH))
-        val month = banglaMonths[cal.get(Calendar.MONTH)]
+        val monthArr = if (isEnglish) englishMonths else banglaMonths
+        val month = monthArr[cal.get(Calendar.MONTH)]
         val year = toBengaliDigits(cal.get(Calendar.YEAR))
         return "$day $month $year"
     }
@@ -133,7 +149,8 @@ object BengaliFormat {
     fun formatCompactDate(millis: Long): String {
         val cal = Calendar.getInstance().apply { timeInMillis = millis }
         val day = toBengaliDigits(cal.get(Calendar.DAY_OF_MONTH).toString().padStart(2, '0'))
-        val month = banglaMonthsShort[cal.get(Calendar.MONTH)]
+        val monthArr = if (isEnglish) englishMonthsShort else banglaMonthsShort
+        val month = monthArr[cal.get(Calendar.MONTH)]
         val year = toBengaliDigits(cal.get(Calendar.YEAR))
         return "$day $month, $year"
     }
@@ -144,10 +161,12 @@ object BengaliFormat {
 
     fun formatMonthYear(year: Int, monthZeroIndexed: Int): String {
         val safeMonth = monthZeroIndexed.coerceIn(0, 11)
-        return "${banglaMonths[safeMonth]} ${toBengaliDigits(year)}"
+        val monthArr = if (isEnglish) englishMonths else banglaMonths
+        return "${monthArr[safeMonth]} ${toBengaliDigits(year)}"
     }
 
-    fun monthNamesShort(): List<String> = banglaWeekDaysShort.toList()
+    fun monthNamesShort(): List<String> =
+        if (isEnglish) englishWeekDaysShort.toList() else banglaWeekDaysShort.toList()
 
     fun dateKey(year: Int, monthZeroIndexed: Int, day: Int): String {
         val m = (monthZeroIndexed + 1).toString().padStart(2, '0')
@@ -176,6 +195,42 @@ object BengaliFormat {
         "আশি", "একাশি", "বিরাশি", "তিরাশি", "চুরাশি", "পঁচাশি", "ছিয়াশি", "সাতাশি", "আটাশি", "ঊননব্বই",
         "নব্বই", "একানব্বই", "বিরানব্বই", "তিরানব্বই", "চুরানব্বই", "পঁচানব্বই", "ছিয়ানব্বই", "সাতানব্বই", "আটানব্বই", "নিরানব্বই"
     )
+
+    private val enUnits = arrayOf(
+        "Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
+        "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen",
+        "Seventeen", "Eighteen", "Nineteen"
+    )
+
+    private val enTens = arrayOf(
+        "", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"
+    )
+
+    private fun twoDigitsEn(n: Int): String = when {
+        n < 20 -> enUnits[n]
+        n % 10 == 0 -> enTens[n / 10]
+        else -> "${enTens[n / 10]} ${enUnits[n % 10]}"
+    }
+
+    private fun integerToEnglishWords(n: Long): String {
+        if (n <= 0L) return "Zero"
+        if (n < 100L) return twoDigitsEn(n.toInt())
+        val parts = mutableListOf<String>()
+        val crores = n / 10_000_000L
+        var rem = n % 10_000_000L
+        if (crores > 0L) parts.add("${integerToEnglishWords(crores)} Crore")
+        val lakhs = (rem / 100_000L).toInt()
+        rem %= 100_000L
+        if (lakhs > 0) parts.add("${twoDigitsEn(lakhs)} Lakh")
+        val thousands = (rem / 1_000L).toInt()
+        rem %= 1_000L
+        if (thousands > 0) parts.add("${twoDigitsEn(thousands)} Thousand")
+        val hundreds = (rem / 100L).toInt()
+        val lastTwo = (rem % 100L).toInt()
+        if (hundreds > 0) parts.add("${enUnits[hundreds]} Hundred")
+        if (lastTwo > 0) parts.add(twoDigitsEn(lastTwo))
+        return parts.joinToString(" ")
+    }
 
     private fun integerToBengaliWords(n: Long): String {
         if (n <= 0L) return banglaWords0To99[0]
@@ -209,6 +264,7 @@ object BengaliFormat {
     }
 
     fun amountInWordsBn(amount: Double): String {
+        if (isEnglish) return amountInWordsEn(amount)
         if (amount.isNaN() || amount.isInfinite()) return "শূন্য টাকা মাত্র"
         val isNegative = amount < -0.005
         val totalPoisha = (abs(amount) * 100.0).roundToLong()
@@ -227,6 +283,26 @@ object BengaliFormat {
             sb.append(banglaWords0To99[poisha]).append(" পয়সা")
         }
         sb.append(" মাত্র")
+        return sb.toString()
+    }
+
+    fun amountInWordsEn(amount: Double): String {
+        if (amount.isNaN() || amount.isInfinite()) return "Zero Taka Only"
+        val isNegative = amount < -0.005
+        val totalPoisha = (abs(amount) * 100.0).roundToLong()
+        if (totalPoisha == 0L) return "Zero Taka Only"
+        val taka = totalPoisha / 100L
+        val poisha = (totalPoisha % 100L).toInt()
+        val sb = StringBuilder()
+        if (isNegative) sb.append("Minus ")
+        if (taka > 0L) {
+            sb.append(integerToEnglishWords(taka)).append(" Taka")
+        }
+        if (poisha > 0) {
+            if (taka > 0L) sb.append(" ")
+            sb.append(twoDigitsEn(poisha)).append(" Paisa")
+        }
+        sb.append(" Only")
         return sb.toString()
     }
 }

@@ -665,10 +665,18 @@ class FirestoreCloudSync(
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
+        fun staffUpdateMap(s: StaffEntity): Map<String, Any> = mapOf(
+            "name" to s.name.trim().ifBlank { "স্টাফ" }.take(120),
+            "role" to s.role.take(80),
+            "phone" to s.phone.take(40),
+            "monthlySalary" to s.monthlySalary.coerceAtLeast(0.0),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
         fun attendanceCreateMap(a: StaffAttendanceEntity): Map<String, Any> = mapOf(
             "staffId" to a.staffId.coerceAtLeast(0L),
             "dateKey" to a.dateKey.ifBlank { "1970-01-01" }.take(20),
-            "status" to validEnum(a.status, listOf("PRESENT", "ABSENT"), "PRESENT"),
+            "status" to validEnum(a.status, listOf("PRESENT", "ABSENT", "HALF_DAY"), "PRESENT"),
             "reason" to a.reason.take(300),
             "txTimestamp" to a.timestamp.coerceAtLeast(0L),
             "createdAt" to FieldValue.serverTimestamp(),
@@ -904,7 +912,7 @@ class FirestoreCloudSync(
                 id = id,
                 staffId = (doc.get("staffId") as? Number)?.toLong() ?: 0L,
                 dateKey = doc.getString("dateKey").orEmpty(),
-                status = if (rawStatus in listOf("PRESENT", "ABSENT")) rawStatus else "PRESENT",
+                status = if (rawStatus in listOf("PRESENT", "ABSENT", "HALF_DAY")) rawStatus else "PRESENT",
                 reason = doc.getString("reason").orEmpty(),
                 timestamp = (doc.get("txTimestamp") as? Number)?.toLong() ?: System.currentTimeMillis()
             )

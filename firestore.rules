@@ -176,7 +176,7 @@ service cloud.firestore {
     function isValidStaffAttendance(data) {
       return data.staffId is int && data.staffId >= 0 &&
              data.dateKey is string && data.dateKey.size() >= 1 && data.dateKey.size() <= 20 &&
-             data.status is string && data.status in ['PRESENT', 'ABSENT'] &&
+             data.status is string && data.status in ['PRESENT', 'ABSENT', 'HALF_DAY'] &&
              data.reason is string && data.reason.size() <= 300 &&
              data.txTimestamp is int && data.txTimestamp >= 0;
     }

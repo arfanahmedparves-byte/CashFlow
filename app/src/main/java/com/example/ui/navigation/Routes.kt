@@ -3,7 +3,7 @@ package com.example.ui.navigation
 object Routes {
     const val HOME = "home"
     const val HISAB_PAY = "hisab_pay"
-    const val NOTES = "notes"
+    const val AI_AGENT = "ai_agent"
     const val CASHBOX = "cashbox"
 
     const val CUSTOMERS = "customers"
@@ -16,7 +16,8 @@ object Routes {
     const val POS_SALE = "pos_sale"
     const val ORDERS = "orders"
     const val PURCHASE = "purchase"
-    const val TAGADA = "tagada"
+    const val STAFF_ADVANCE = "staff_advance"
+    const val STAFF_ADVANCE_DETAIL = "staff_advance/{staffId}"
     const val CATALOG = "catalog"
     const val DELIVERED_ORDERS = "delivered_orders"
     const val MONTHLY_ORDERS = "monthly_orders"
@@ -29,5 +30,6 @@ object Routes {
     fun customerLedger(customerId: Long) = "customer_ledger/$customerId"
     fun ledgerInvoice(customerId: Long, entryId: Long) = "ledger_invoice/$customerId/$entryId"
     fun productDetail(productId: Long) = "product_detail/$productId"
+    fun staffAdvanceDetail(staffId: Long) = "staff_advance/$staffId"
     fun printer(saleId: Long = -1L) = "printer?saleId=$saleId"
 }

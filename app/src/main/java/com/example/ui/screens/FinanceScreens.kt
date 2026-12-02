@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
@@ -382,119 +380,6 @@ fun StatementCashboxScreen(
                         SmoothReveal(index = (idx + 4).coerceAtMost(9)) { cardContent() }
                     } else {
                         cardContent()
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun TagadaMessagesScreen(
-    customers: List<CustomerEntity>,
-    shopName: String,
-    onBack: () -> Unit,
-    onShowMessage: (String) -> Unit
-) {
-    val context = LocalContext.current
-    val ext = LocalDragonColors.current
-    val dueCustomers = remember(customers) {
-        customers.filter { it.currentBalance > 0.005 }.sortedByDescending { it.currentBalance }
-    }
-
-    Scaffold(
-        topBar = {
-            DragonSubTopBar(
-                title = "তাগাদা মেসেজ",
-                subtitle = "${BengaliFormat.toBengaliDigits(dueCustomers.size)} জন বকেয়া কাস্টমার",
-                onBack = onBack
-            )
-        }
-    ) { innerPadding ->
-        if (dueCustomers.isEmpty()) {
-            EmptyStateView(
-                icon = Icons.Outlined.MarkChatRead,
-                title = "কোনো বকেয়া কাস্টমার নেই",
-                subtitle = "বাকি থাকা কাস্টমারদের তাগাদা মেসেজ এখানে তৈরি হবে",
-                modifier = Modifier.padding(innerPadding)
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .background(MaterialTheme.colorScheme.background),
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                itemsIndexed(dueCustomers, key = { _, c -> c.id }) { idx, c ->
-                    val msg = PrintHelper.buildTagadaMessage(shopName, c.name, c.currentBalance)
-                    val cardNode: @Composable () -> Unit = {
-                    DragonCard {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text(c.name, style = MaterialTheme.typography.titleMedium)
-                                    Text(BengaliFormat.toEnglishDigits(c.phone), style = MaterialTheme.typography.labelSmall, color = ext.mutedText)
-                                }
-                                Text(
-                                    "বকেয়া: ${BengaliFormat.formatTaka(c.currentBalance)}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = ext.danger
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = ext.subtleSurface
-                            ) {
-                                Text(
-                                    msg,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(10.dp)
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("Tagada", msg))
-                                        onShowMessage("${c.name}-এর তাগাদা মেসেজ কপি হয়েছে")
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("এক ক্লিকে কপি")
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        val share = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, msg)
-                                        }
-                                        context.startActivity(Intent.createChooser(share, "তাগাদা পাঠান"))
-                                    },
-                                    modifier = Modifier.weight(0.75f)
-                                ) {
-                                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("শেয়ার")
-                                }
-                            }
-                        }
-                    }
-                    }
-                    if (idx < 6) {
-                        SmoothReveal(index = idx) { cardNode() }
-                    } else {
-                        cardNode()
                     }
                 }
             }

@@ -383,6 +383,12 @@ data class FallbackContact(
     val address: String
 )
 
+data class PickedContactInfo(
+    val name: String,
+    val phone: String,
+    val companyOrAddress: String = ""
+)
+
 object ContactHelper {
     val fallbackDirectory = listOf(
         FallbackContact("আরিফুর রহমান", "01711-234567", "মিরপুর-১০, ঢাকা"),
@@ -396,21 +402,30 @@ object ContactHelper {
     )
 
     fun extractContactFromUri(context: Context, contactUri: Uri): Pair<String, String>? {
+        val rich = extractRichContactFromUri(context, contactUri) ?: return null
+        return rich.name to rich.phone
+    }
+
+    fun extractRichContactFromUri(context: Context, contactUri: Uri): PickedContactInfo? {
         return try {
             val resolver = context.contentResolver
             var name = ""
             var phone = ""
+            var contactId = -1L
 
             val projection = arrayOf(
                 ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                ContactsContract.CommonDataKinds.Phone.NUMBER
+                ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ContactsContract.CommonDataKinds.Phone.CONTACT_ID
             )
             resolver.query(contactUri, projection, null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                     val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
                     if (nameIdx >= 0) name = cursor.getString(nameIdx).orEmpty()
                     if (numIdx >= 0) phone = cursor.getString(numIdx).orEmpty()
+                    if (idIdx >= 0) contactId = cursor.getLong(idIdx)
                 }
             }
             if (name.isBlank() && phone.isBlank()) {
@@ -420,12 +435,88 @@ object ContactHelper {
                         if (nameIdx >= 0) name = cursor.getString(nameIdx).orEmpty()
                         val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
                         if (numIdx >= 0) phone = cursor.getString(numIdx).orEmpty()
+                        val cidIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
+                        val rawIdIdx = cursor.getColumnIndex(ContactsContract.Contacts._ID)
+                        if (cidIdx >= 0) {
+                            contactId = cursor.getLong(cidIdx)
+                        } else if (rawIdIdx >= 0) {
+                            contactId = cursor.getLong(rawIdIdx)
+                        }
                     }
                 }
             }
+
+            var companyOrAddress = ""
+            if (contactId > 0L) {
+                // 1. Prefer Organization.COMPANY (user's phonebook company name -> address)
+                try {
+                    resolver.query(
+                        ContactsContract.Data.CONTENT_URI,
+                        arrayOf(
+                            ContactsContract.CommonDataKinds.Organization.COMPANY,
+                            ContactsContract.CommonDataKinds.Organization.DEPARTMENT,
+                            ContactsContract.CommonDataKinds.Organization.TITLE
+                        ),
+                        "${ContactsContract.Data.CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
+                        arrayOf(contactId.toString(), ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE),
+                        null
+                    )?.use { orgCursor ->
+                        while (orgCursor.moveToNext()) {
+                            val cIdx = orgCursor.getColumnIndex(ContactsContract.CommonDataKinds.Organization.COMPANY)
+                            val dIdx = orgCursor.getColumnIndex(ContactsContract.CommonDataKinds.Organization.DEPARTMENT)
+                            val tIdx = orgCursor.getColumnIndex(ContactsContract.CommonDataKinds.Organization.TITLE)
+                            val comp = if (cIdx >= 0) orgCursor.getString(cIdx).orEmpty().trim() else ""
+                            val dept = if (dIdx >= 0) orgCursor.getString(dIdx).orEmpty().trim() else ""
+                            val title = if (tIdx >= 0) orgCursor.getString(tIdx).orEmpty().trim() else ""
+                            val candidate = comp.ifBlank { dept.ifBlank { title } }
+                            if (candidate.isNotBlank()) {
+                                companyOrAddress = candidate
+                                break
+                            }
+                        }
+                    }
+                } catch (_: SecurityException) {
+                } catch (_: Exception) {
+                }
+
+                // 2. Fallback to postal address if no company name stored
+                if (companyOrAddress.isBlank()) {
+                    try {
+                        resolver.query(
+                            ContactsContract.Data.CONTENT_URI,
+                            arrayOf(ContactsContract.CommonDataKinds.StructuredPostal.FORMATTED_ADDRESS),
+                            "${ContactsContract.Data.CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
+                            arrayOf(contactId.toString(), ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE),
+                            null
+                        )?.use { addrCursor ->
+                            if (addrCursor.moveToFirst()) {
+                                val aIdx = addrCursor.getColumnIndex(
+                                    ContactsContract.CommonDataKinds.StructuredPostal.FORMATTED_ADDRESS
+                                )
+                                if (aIdx >= 0) {
+                                    companyOrAddress = addrCursor.getString(aIdx).orEmpty()
+                                        .replace('\n', ',')
+                                        .trim()
+                                }
+                            }
+                        }
+                    } catch (_: SecurityException) {
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+
             val cleanPhone = BengaliFormat.toEnglishDigits(phone).replace(Regex("[^0-9+]"), "").trim()
             val finalPhone = if (cleanPhone.isNotBlank()) cleanPhone else BengaliFormat.toEnglishDigits(phone).trim()
-            if (name.isBlank() && finalPhone.isBlank()) null else name.trim() to finalPhone
+            if (name.isBlank() && finalPhone.isBlank()) {
+                null
+            } else {
+                PickedContactInfo(
+                    name = name.trim(),
+                    phone = finalPhone,
+                    companyOrAddress = companyOrAddress.trim()
+                )
+            }
         } catch (_: SecurityException) {
             null
         } catch (_: Exception) {

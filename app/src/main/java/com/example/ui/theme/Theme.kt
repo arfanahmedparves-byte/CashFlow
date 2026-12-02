@@ -17,6 +17,10 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ShopSettings
 import com.example.data.local.ThemeDefaults
+import com.example.util.BanglaStrings
+import com.example.util.BengaliFormat
+import com.example.util.EnglishStrings
+import com.example.util.LocalAppStrings
 import java.io.File
 
 @Immutable
@@ -104,6 +108,7 @@ fun DragonEnterpriseTheme(
         themePhotoPath = settings.themePhotoPath,
         themePhotoOpacity = settings.themePhotoOpacity,
         themePhotoTarget = settings.themePhotoTarget,
+        appLanguage = settings.appLanguage,
         content = content
     )
 }
@@ -118,8 +123,13 @@ fun DragonEnterpriseTheme(
     themePhotoPath: String? = null,
     themePhotoOpacity: Float = ThemeDefaults.PHOTO_OPACITY,
     themePhotoTarget: String = ThemeDefaults.PHOTO_TARGET,
+    appLanguage: String = "bn",
     content: @Composable () -> Unit
 ) {
+    val isEn = appLanguage == "en"
+    BengaliFormat.isEnglish = isEn
+    val strings = if (isEn) EnglishStrings else BanglaStrings
+
     val validPhotoPath = rememberValidPhotoPath(themePhotoPath)
     val hasBgPhoto = validPhotoPath != null && (themePhotoTarget == "BOTH" || themePhotoTarget == "BACKGROUND")
     val hasHeaderPhoto = validPhotoPath != null && (themePhotoTarget == "BOTH" || themePhotoTarget == "HEADER")
@@ -261,7 +271,10 @@ fun DragonEnterpriseTheme(
     }
     }
 
-    CompositionLocalProvider(LocalDragonColors provides extendedColors) {
+    CompositionLocalProvider(
+        LocalDragonColors provides extendedColors,
+        LocalAppStrings provides strings
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = DragonTypography,
