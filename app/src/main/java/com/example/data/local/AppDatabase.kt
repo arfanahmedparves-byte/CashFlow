@@ -21,10 +21,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         StaffEntity::class,
         StaffAttendanceEntity::class,
         StaffAdvanceEntity::class,
+        StaffSalaryPaymentEntity::class,
         BusinessNoteEntity::class,
         AppNotificationEntity::class
     ],
-    version = 4,
+    version = 6,
     exportSchema = false
 )
 abstract class DragonDatabase : RoomDatabase() {
@@ -60,6 +61,28 @@ abstract class DragonDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS staff_salary_payments (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        staffId INTEGER NOT NULL,
+                        yearMonth TEXT NOT NULL,
+                        paidAmount REAL NOT NULL,
+                        paidAtTimestamp INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE staff_advances ADD COLUMN sheetYearMonth TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): DragonDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -68,7 +91,7 @@ abstract class DragonDatabase : RoomDatabase() {
                     "dragon_enterprise_db"
                 )
                     .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }

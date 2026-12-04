@@ -58,6 +58,7 @@ object CloudCollections {
     const val STAFF = "staff"
     const val STAFF_ATTENDANCE = "staffAttendance"
     const val STAFF_ADVANCES = "staffAdvances"
+    const val STAFF_SALARY_PAYMENTS = "staffSalaryPayments"
     const val NOTES = "notes"
     const val NOTIFICATIONS = "notifications"
 
@@ -74,6 +75,7 @@ object CloudCollections {
         STAFF,
         STAFF_ATTENDANCE,
         STAFF_ADVANCES,
+        STAFF_SALARY_PAYMENTS,
         NOTES,
         NOTIFICATIONS
     )
@@ -688,7 +690,31 @@ class FirestoreCloudSync(
             "amount" to a.amount.coerceAtLeast(0.0),
             "note" to a.note.take(300),
             "txTimestamp" to a.timestamp.coerceAtLeast(0L),
+            "sheetYearMonth" to a.effectiveYearMonth().take(7),
             "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun advanceUpdateMap(a: StaffAdvanceEntity): Map<String, Any> = mapOf(
+            "amount" to a.amount.coerceAtLeast(0.0),
+            "note" to a.note.take(300),
+            "txTimestamp" to a.timestamp.coerceAtLeast(0L),
+            "sheetYearMonth" to a.effectiveYearMonth().take(7),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun salaryPaymentCreateMap(p: StaffSalaryPaymentEntity): Map<String, Any> = mapOf(
+            "staffId" to p.staffId.coerceAtLeast(0L),
+            "yearMonth" to p.yearMonth.take(10),
+            "paidAmount" to p.paidAmount.coerceAtLeast(0.0),
+            "paidAtTimestamp" to p.paidAtTimestamp.coerceAtLeast(0L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun salaryPaymentUpdateMap(p: StaffSalaryPaymentEntity): Map<String, Any> = mapOf(
+            "paidAmount" to p.paidAmount.coerceAtLeast(0.0),
+            "paidAtTimestamp" to p.paidAtTimestamp.coerceAtLeast(0L),
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
@@ -699,6 +725,15 @@ class FirestoreCloudSync(
             "pinned" to n.isPinned,
             "localUpdatedAt" to n.updatedAt.coerceAtLeast(0L),
             "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun noteUpdateMap(n: BusinessNoteEntity): Map<String, Any> = mapOf(
+            "title" to n.title.take(150),
+            "content" to n.content.take(5000),
+            "tag" to n.tag.take(60),
+            "pinned" to n.isPinned,
+            "localUpdatedAt" to n.updatedAt.coerceAtLeast(0L),
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
@@ -925,7 +960,21 @@ class FirestoreCloudSync(
                 staffId = (doc.get("staffId") as? Number)?.toLong() ?: 0L,
                 amount = (doc.get("amount") as? Number)?.toDouble() ?: 0.0,
                 note = doc.getString("note").orEmpty(),
-                timestamp = (doc.get("txTimestamp") as? Number)?.toLong() ?: System.currentTimeMillis()
+                timestamp = (doc.get("txTimestamp") as? Number)?.toLong() ?: System.currentTimeMillis(),
+                sheetYearMonth = doc.getString("sheetYearMonth").orEmpty()
+            )
+        }
+
+        fun parseStaffSalaryPayment(doc: DocumentSnapshot): StaffSalaryPaymentEntity? {
+            val id = doc.id.toLongOrNull() ?: return null
+            val ym = doc.getString("yearMonth").orEmpty()
+            if (ym.isBlank()) return null
+            return StaffSalaryPaymentEntity(
+                id = id,
+                staffId = (doc.get("staffId") as? Number)?.toLong() ?: 0L,
+                yearMonth = ym,
+                paidAmount = (doc.get("paidAmount") as? Number)?.toDouble() ?: 0.0,
+                paidAtTimestamp = (doc.get("paidAtTimestamp") as? Number)?.toLong() ?: System.currentTimeMillis()
             )
         }
 

@@ -316,6 +316,9 @@ interface StaffDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAdvance(advance: StaffAdvanceEntity): Long
 
+    @Update
+    suspend fun updateAdvance(advance: StaffAdvanceEntity)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAllAdvances(advances: List<StaffAdvanceEntity>)
 
@@ -324,6 +327,27 @@ interface StaffDao {
 
     @Query("DELETE FROM staff_advances WHERE id IN (:ids)")
     suspend fun deleteAdvancesByIds(ids: List<Long>)
+
+    @Query("SELECT * FROM staff_salary_payments ORDER BY paidAtTimestamp DESC")
+    fun observeAllSalaryPayments(): Flow<List<StaffSalaryPaymentEntity>>
+
+    @Query("SELECT * FROM staff_salary_payments")
+    suspend fun getAllSalaryPaymentsOnce(): List<StaffSalaryPaymentEntity>
+
+    @Query("SELECT * FROM staff_salary_payments WHERE staffId = :staffId AND yearMonth = :yearMonth LIMIT 1")
+    suspend fun getSalaryPayment(staffId: Long, yearMonth: String): StaffSalaryPaymentEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSalaryPayment(payment: StaffSalaryPaymentEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllSalaryPayments(payments: List<StaffSalaryPaymentEntity>)
+
+    @Query("DELETE FROM staff_salary_payments WHERE id IN (:ids)")
+    suspend fun deleteSalaryPaymentsByIds(ids: List<Long>)
+
+    @Query("DELETE FROM staff_salary_payments")
+    suspend fun clearSalaryPayments()
 
     @Query("DELETE FROM staff_attendance")
     suspend fun clearAttendance()

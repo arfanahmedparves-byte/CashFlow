@@ -5,18 +5,39 @@ import com.example.data.local.*
 import com.example.data.repository.DragonRepository
 import com.example.util.BengaliFormat
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.util.Calendar
 
 private const val TAG = "AiAgentEngine"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded",
+    "try again"
+)
 
 data class AiSelectedContact(
     val name: String,
@@ -126,7 +147,16 @@ class AiAgentEngine(private val repository: DragonRepository) {
             responseMimeType = "application/json"
             responseSchema = aiCommandSchema
             temperature = 0.1f
-            maxOutputTokens = 768
+            maxOutputTokens = 4096
+        }
+    }
+
+    private val sharedFallbackConfig by lazy {
+        generationConfig {
+            responseMimeType = "application/json"
+            responseSchema = aiCommandSchema
+            temperature = 0.1f
+            maxOutputTokens = 4096
         }
     }
 
@@ -155,74 +185,78 @@ class AiAgentEngine(private val repository: DragonRepository) {
         }
     }
 
-    private fun buildModel(modelName: String) = Firebase.ai.generativeModel(
-        modelName = modelName,
-        generationConfig = sharedConfig,
-        systemInstruction = sharedSystemInstruction
-    )
+    private fun buildModel(modelName: String, conf: com.google.firebase.ai.type.GenerationConfig): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = conf,
+            systemInstruction = sharedSystemInstruction
+        )
 
-    // Ultra-fast model first for lowest latency, falling back to gemini-3.8-flash if needed.
-    private val primaryModel by lazy { buildModel("gemini-3.5-flash-lite") }
-    private val fallbackModel by lazy { buildModel("gemini-3.8-flash") }
+    // gemini-3.5-flash-lite defaults to MINIMAL thinking latency for fast interactive commands;
+    // falls back to gemini-3.8-flash on transient timeouts/overload/quota.
+    private val primaryModel by lazy { buildModel("gemini-3.5-flash-lite", sharedConfig) }
+    private val fallbackModel by lazy { buildModel("gemini-3.8-flash", sharedFallbackConfig) }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private suspend fun streamText(model: GenerativeModel, prompt: String): String {
+        val buffer = StringBuilder()
+        model.generateContentStream(prompt).collect { chunk ->
+            val delta = chunk.text
+            if (!delta.isNullOrEmpty()) {
+                buffer.append(delta)
+            }
+        }
+        return buffer.toString()
+    }
+
+    private suspend fun runWithFallback(contextPrompt: String): String {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) {
+                streamText(primaryModel, contextPrompt)
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                Log.e(TAG, "Primary model hit non-transient failure", e)
+                throw e
+            }
+            Log.w(TAG, "Primary model hit transient error; falling back to gemini-3.8-flash", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) {
+            streamText(fallbackModel, contextPrompt)
+        }
+    }
 
     suspend fun processUserCommand(
         userPrompt: String,
         snapshot: AiBusinessSnapshot
     ): AiActionOutcome {
         val contextPrompt = buildPromptWithSnapshot(userPrompt, snapshot)
-        val response = try {
-            withTimeout(18_000L) {
-                primaryModel.generateContent(contextPrompt)
-            }
-        } catch (e: CancellationException) {
-            if (e is TimeoutCancellationException) {
-                Log.w(TAG, "Fast model timed out, falling back to gemini-3.8-flash", e)
-                generateWithFallbackRetry(contextPrompt)
-            } else {
-                throw e
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Fast model failed (${e.message}), falling back to gemini-3.8-flash", e)
-            generateWithFallbackRetry(contextPrompt)
-        }
-
-        val rawJson = response.text?.takeIf { it.isNotBlank() }
+        val rawJson = runWithFallback(contextPrompt)
+            .takeIf { it.isNotBlank() }
             ?: throw IllegalStateException(
                 if (snapshot.isEnglish) "AI returned an empty response." else "এআই থেকে কোনো উত্তর পাওয়া যায়নি।"
             )
         val json = JSONObject(rawJson)
         return executeAction(json, snapshot)
-    }
-
-    private suspend fun generateWithFallbackRetry(contextPrompt: String) = try {
-        withTimeout(25_000L) {
-            fallbackModel.generateContent(contextPrompt)
-        }
-    } catch (e: CancellationException) {
-        if (e is TimeoutCancellationException) {
-            delay(400L)
-            withTimeout(22_000L) {
-                primaryModel.generateContent(contextPrompt)
-            }
-        } else {
-            throw e
-        }
-    } catch (e: Exception) {
-        val msg = e.message.orEmpty().lowercase()
-        val isTransient = msg.contains("high demand") ||
-            msg.contains("503") ||
-            msg.contains("overloaded") ||
-            msg.contains("unavailable") ||
-            msg.contains("try again")
-        if (isTransient) {
-            Log.w(TAG, "Fallback model hit transient spike, retrying fast model once...", e)
-            delay(450L)
-            withTimeout(22_000L) {
-                primaryModel.generateContent(contextPrompt)
-            }
-        } else {
-            throw e
-        }
     }
 
     private fun buildPromptWithSnapshot(userPrompt: String, s: AiBusinessSnapshot): String {

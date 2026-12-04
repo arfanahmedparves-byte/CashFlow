@@ -185,7 +185,15 @@ service cloud.firestore {
       return data.staffId is int && data.staffId >= 0 &&
              isNonNegNumber(data.amount) &&
              data.note is string && data.note.size() <= 300 &&
-             data.txTimestamp is int && data.txTimestamp >= 0;
+             data.txTimestamp is int && data.txTimestamp >= 0 &&
+             (!('sheetYearMonth' in data) || (data.sheetYearMonth is string && (data.sheetYearMonth == '' || data.sheetYearMonth.matches('^\\d{4}-\\d{2}$'))));
+    }
+
+    function isValidStaffSalaryPayment(data) {
+      return data.staffId is int && data.staffId >= 0 &&
+             data.yearMonth is string && data.yearMonth.size() == 7 && data.yearMonth.matches('^\\d{4}-\\d{2}$') &&
+             isNonNegNumber(data.paidAmount) &&
+             data.paidAtTimestamp is int && data.paidAtTimestamp >= 0;
     }
 
     function isValidBusinessNote(data) {
@@ -524,7 +532,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(advanceId) &&
                          incoming().keys().hasAll(['staffId', 'amount', 'note', 'txTimestamp', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['staffId', 'amount', 'note', 'txTimestamp', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['staffId', 'amount', 'note', 'txTimestamp', 'sheetYearMonth', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidStaffAdvance(incoming());
@@ -535,7 +543,7 @@ service cloud.firestore {
                          incoming().staffId == existing().staffId &&
                          incoming().createdAt == existing().createdAt &&
                          isValidTimestamp(incoming().updatedAt) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'note', 'txTimestamp', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'note', 'txTimestamp', 'sheetYearMonth', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(advanceId);
       }
@@ -584,6 +592,31 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(notificationId);
+      }
+
+      // 15. Staff Salary Payments
+      match /staffSalaryPayments/{paymentId} {
+        allow get: if isOwner(userId) && isValidId(paymentId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(paymentId) &&
+                         incoming().keys().hasAll(['staffId', 'yearMonth', 'paidAmount', 'paidAtTimestamp', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['staffId', 'yearMonth', 'paidAmount', 'paidAtTimestamp', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidStaffSalaryPayment(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(paymentId) &&
+                         isValidStaffSalaryPayment(incoming()) &&
+                         incoming().staffId == existing().staffId &&
+                         incoming().yearMonth == existing().yearMonth &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'paidAtTimestamp', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(paymentId);
       }
     }
   }

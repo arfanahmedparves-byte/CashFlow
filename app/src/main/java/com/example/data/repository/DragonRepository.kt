@@ -82,6 +82,7 @@ class DragonRepository(
     val staffList: Flow<List<StaffEntity>> = staffDao.observeAllStaff()
     val staffAttendance: Flow<List<StaffAttendanceEntity>> = staffDao.observeAllAttendance()
     val staffAdvances: Flow<List<StaffAdvanceEntity>> = staffDao.observeAllAdvances()
+    val staffSalaryPayments: Flow<List<StaffSalaryPaymentEntity>> = staffDao.observeAllSalaryPayments()
     val notes: Flow<List<BusinessNoteEntity>> = noteDao.observeNotes()
     val notifications: Flow<List<AppNotificationEntity>> = noteDao.observeNotifications()
 
@@ -245,6 +246,9 @@ class DragonRepository(
         launchCollectionSync(syncScope, uid, CloudCollections.STAFF_ADVANCES) { docs ->
             reconcileAdvances(docs)
         }
+        launchCollectionSync(syncScope, uid, CloudCollections.STAFF_SALARY_PAYMENTS) { docs ->
+            reconcileSalaryPayments(docs)
+        }
         launchCollectionSync(syncScope, uid, CloudCollections.NOTES) { docs ->
             reconcileNotes(docs)
         }
@@ -405,6 +409,7 @@ class DragonRepository(
             purchaseDao.clearAll()
             staffDao.clearAttendance()
             staffDao.clearAdvances()
+            staffDao.clearSalaryPayments()
             staffDao.clearStaff()
             noteDao.clearNotes()
             noteDao.clearNotifications()
@@ -449,6 +454,9 @@ class DragonRepository(
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.STAFF_ADVANCES)
             .onSuccess { reconcileAdvances(it) }
+            .onFailure { allServerSuccess = false }
+        cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.STAFF_SALARY_PAYMENTS)
+            .onSuccess { reconcileSalaryPayments(it) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.NOTES)
             .onSuccess { reconcileNotes(it) }
@@ -507,6 +515,9 @@ class DragonRepository(
         }
         staffDao.getAllAdvancesOnce().forEach {
             cloudSync.createDoc(uid, CloudCollections.STAFF_ADVANCES, it.id, FirestoreCloudSync.advanceCreateMap(it))
+        }
+        staffDao.getAllSalaryPaymentsOnce().forEach {
+            cloudSync.createDoc(uid, CloudCollections.STAFF_SALARY_PAYMENTS, it.id, FirestoreCloudSync.salaryPaymentCreateMap(it))
         }
         noteDao.getAllNotesOnce().forEach {
             cloudSync.createDoc(uid, CloudCollections.NOTES, it.id, FirestoreCloudSync.noteCreateMap(it))
@@ -694,6 +705,17 @@ class DragonRepository(
             val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.STAFF_ADVANCES, it, remoteIds) }
             if (toDelete.isNotEmpty()) staffDao.deleteAdvancesByIds(toDelete)
             if (remote.isNotEmpty()) staffDao.insertAllAdvances(remote)
+        }
+    }
+
+    private suspend fun reconcileSalaryPayments(docs: List<DocumentSnapshot>) {
+        val remote = docs.mapNotNull { FirestoreCloudSync.parseStaffSalaryPayment(it) }
+        val remoteIds = remote.map { it.id }.toSet()
+        db.withTransaction {
+            val existing = staffDao.getAllSalaryPaymentsOnce()
+            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.STAFF_SALARY_PAYMENTS, it, remoteIds) }
+            if (toDelete.isNotEmpty()) staffDao.deleteSalaryPaymentsByIds(toDelete)
+            if (remote.isNotEmpty()) staffDao.insertAllSalaryPayments(remote)
         }
     }
 
@@ -1577,14 +1599,17 @@ class DragonRepository(
     suspend fun deleteStaff(staff: StaffEntity) = withContext(Dispatchers.IO) {
         val attIds = staffDao.getAllAttendanceOnce().filter { it.staffId == staff.id }.map { it.id }
         val advIds = staffDao.getAllAdvancesOnce().filter { it.staffId == staff.id }.map { it.id }
+        val payIds = staffDao.getAllSalaryPaymentsOnce().filter { it.staffId == staff.id }.map { it.id }
         db.withTransaction {
             if (attIds.isNotEmpty()) staffDao.deleteAttendanceByIds(attIds)
             if (advIds.isNotEmpty()) staffDao.deleteAdvancesByIds(advIds)
+            if (payIds.isNotEmpty()) staffDao.deleteSalaryPaymentsByIds(payIds)
             staffDao.deleteStaff(staff)
         }
         enqueueCloudWrite { uid ->
             attIds.forEach { cloudSync.deleteDoc(uid, CloudCollections.STAFF_ATTENDANCE, it) }
             advIds.forEach { cloudSync.deleteDoc(uid, CloudCollections.STAFF_ADVANCES, it) }
+            payIds.forEach { cloudSync.deleteDoc(uid, CloudCollections.STAFF_SALARY_PAYMENTS, it) }
             cloudSync.deleteDoc(uid, CloudCollections.STAFF, staff.id)
         }
     }
@@ -1688,15 +1713,23 @@ class DragonRepository(
         staffId: Long,
         amount: Double,
         note: String,
-        timestamp: Long = System.currentTimeMillis()
+        timestamp: Long = System.currentTimeMillis(),
+        sheetYearMonth: String = ""
     ) = withContext(Dispatchers.IO) {
         val advId = UniqueIdGenerator.nextId()
+        val resolvedSheetYm = if (sheetYearMonth.length == 7 && sheetYearMonth[4] == '-') {
+            sheetYearMonth
+        } else {
+            val cal = Calendar.getInstance().apply { timeInMillis = timestamp }
+            "${cal.get(Calendar.YEAR)}-${(cal.get(Calendar.MONTH) + 1).toString().padStart(2, '0')}"
+        }
         val adv = StaffAdvanceEntity(
             id = advId,
             staffId = staffId,
             amount = amount,
             note = note.ifBlank { "বেতন অ্যাডভান্স" },
-            timestamp = timestamp
+            timestamp = timestamp,
+            sheetYearMonth = resolvedSheetYm
         )
         markLocalPending(CloudCollections.STAFF_ADVANCES, advId)
         staffDao.insertAdvance(adv)
@@ -1705,11 +1738,65 @@ class DragonRepository(
         }
     }
 
+    suspend fun updateStaffAdvance(advance: StaffAdvanceEntity) = withContext(Dispatchers.IO) {
+        val clean = advance.copy(
+            amount = advance.amount.coerceAtLeast(0.0),
+            note = advance.note.trim().ifBlank { "বেতন অ্যাডভান্স" },
+            sheetYearMonth = advance.effectiveYearMonth()
+        )
+        staffDao.updateAdvance(clean)
+        enqueueCloudWrite { uid ->
+            cloudSync.updateOrCreateDoc(
+                uid,
+                CloudCollections.STAFF_ADVANCES,
+                clean.id,
+                FirestoreCloudSync.advanceCreateMap(clean),
+                FirestoreCloudSync.advanceUpdateMap(clean)
+            )
+        }
+    }
+
     suspend fun deleteStaffAdvance(advanceId: Long) = withContext(Dispatchers.IO) {
         staffDao.deleteAdvanceById(advanceId)
         enqueueCloudWrite { uid ->
             cloudSync.deleteDoc(uid, CloudCollections.STAFF_ADVANCES, advanceId)
         }
+    }
+
+    suspend fun markStaffSalaryPaid(
+        staffId: Long,
+        yearMonth: String,
+        paidAmount: Double,
+        paidAtTimestamp: Long = System.currentTimeMillis()
+    ): StaffSalaryPaymentEntity = withContext(Dispatchers.IO) {
+        val saved = db.withTransaction {
+            val existing = staffDao.getSalaryPayment(staffId, yearMonth)
+            if (existing != null) {
+                existing
+            } else {
+                val payId = UniqueIdGenerator.nextId()
+                val entity = StaffSalaryPaymentEntity(
+                    id = payId,
+                    staffId = staffId,
+                    yearMonth = yearMonth,
+                    paidAmount = paidAmount.coerceAtLeast(0.0),
+                    paidAtTimestamp = paidAtTimestamp
+                )
+                markLocalPending(CloudCollections.STAFF_SALARY_PAYMENTS, payId)
+                staffDao.insertSalaryPayment(entity)
+                entity
+            }
+        }
+        enqueueCloudWrite { uid ->
+            cloudSync.updateOrCreateDoc(
+                uid,
+                CloudCollections.STAFF_SALARY_PAYMENTS,
+                saved.id,
+                FirestoreCloudSync.salaryPaymentCreateMap(saved),
+                FirestoreCloudSync.salaryPaymentUpdateMap(saved)
+            )
+        }
+        saved
     }
 
     suspend fun addNote(title: String, content: String, tag: String, isPinned: Boolean = false) = withContext(Dispatchers.IO) {
@@ -1726,6 +1813,26 @@ class DragonRepository(
         noteDao.insertNote(note)
         enqueueCloudWrite { uid ->
             cloudSync.createDoc(uid, CloudCollections.NOTES, noteId, FirestoreCloudSync.noteCreateMap(note))
+        }
+    }
+
+    suspend fun updateNote(note: BusinessNoteEntity) = withContext(Dispatchers.IO) {
+        val updated = note.copy(
+            title = note.title.trim(),
+            content = note.content.trim(),
+            tag = note.tag.ifBlank { "সাধারণ" },
+            updatedAt = System.currentTimeMillis()
+        )
+        markLocalPending(CloudCollections.NOTES, updated.id)
+        noteDao.insertNote(updated)
+        enqueueCloudWrite { uid ->
+            cloudSync.updateOrCreateDoc(
+                uid,
+                CloudCollections.NOTES,
+                updated.id,
+                FirestoreCloudSync.noteCreateMap(updated),
+                FirestoreCloudSync.noteUpdateMap(updated)
+            )
         }
     }
 

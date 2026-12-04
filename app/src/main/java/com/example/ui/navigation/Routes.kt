@@ -17,7 +17,7 @@ object Routes {
     const val ORDERS = "orders"
     const val PURCHASE = "purchase"
     const val STAFF_ADVANCE = "staff_advance"
-    const val STAFF_ADVANCE_DETAIL = "staff_advance/{staffId}"
+    const val STAFF_ADVANCE_DETAIL = "staff_advance/{staffId}?year={year}&month={month}"
     const val CATALOG = "catalog"
     const val DELIVERED_ORDERS = "delivered_orders"
     const val MONTHLY_ORDERS = "monthly_orders"
@@ -25,11 +25,12 @@ object Routes {
     const val PRINTER = "printer?saleId={saleId}"
     const val THEME_SETTINGS = "theme_settings"
     const val CALCULATOR = "calculator"
+    const val BUSINESS_NOTES = "business_notes"
 
     fun customerQuickEntry(customerId: Long) = "customer_quick/$customerId"
     fun customerLedger(customerId: Long) = "customer_ledger/$customerId"
     fun ledgerInvoice(customerId: Long, entryId: Long) = "ledger_invoice/$customerId/$entryId"
     fun productDetail(productId: Long) = "product_detail/$productId"
-    fun staffAdvanceDetail(staffId: Long) = "staff_advance/$staffId"
+    fun staffAdvanceDetail(staffId: Long, year: Int = -1, month: Int = -1) = "staff_advance/$staffId?year=$year&month=$month"
     fun printer(saleId: Long = -1L) = "printer?saleId=$saleId"
 }

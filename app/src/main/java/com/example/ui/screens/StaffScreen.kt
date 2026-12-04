@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.StaffAdvanceEntity
 import com.example.data.local.StaffAttendanceEntity
 import com.example.data.local.StaffEntity
+import com.example.data.local.StaffSalaryPaymentEntity
 import com.example.ui.components.DragonCard
 import com.example.ui.components.DragonSubTopBar
 import com.example.ui.components.EmptyStateView
@@ -43,12 +44,15 @@ fun StaffScreen(
     staffList: List<StaffEntity>,
     attendanceList: List<StaffAttendanceEntity>,
     advanceList: List<StaffAdvanceEntity> = emptyList(),
+    salaryPayments: List<StaffSalaryPaymentEntity> = emptyList(),
     onBack: () -> Unit,
     onAddStaff: (name: String, role: String, phone: String, salary: Double) -> Unit,
     onUpdateStaff: (StaffEntity) -> Unit = {},
     onDeleteStaff: (StaffEntity) -> Unit = {},
     onSetAttendance: (staffId: Long, dateKey: String, status: String?, reason: String) -> Unit,
-    onEnsureAutoAttendance: () -> Unit = {}
+    onEnsureAutoAttendance: () -> Unit = {},
+    onOpenAdvanceReport: (staffId: Long, year: Int, month: Int) -> Unit = { _, _, _ -> },
+    onMarkSalaryPaid: (staffId: Long, yearMonth: String, paidAmount: Double) -> Unit = { _, _, _ -> }
 ) {
     val ext = LocalDragonColors.current
     val s = LocalAppStrings.current
@@ -70,6 +74,14 @@ fun StaffScreen(
     var showDeleteStaffDialog by remember { mutableStateOf(false) }
     var showAbsenceDialogForDateKey by remember { mutableStateOf<String?>(null) }
     var showQuickAbsenceForm by remember { mutableStateOf(false) }
+
+    val currentYearMonth = remember(calYear, calMonth) {
+        "$calYear-${(calMonth + 1).toString().padStart(2, '0')}"
+    }
+    val currentSalaryPayment = remember(salaryPayments, selectedStaff, currentYearMonth) {
+        val sid = selectedStaff?.id ?: -1L
+        salaryPayments.firstOrNull { it.staffId == sid && it.yearMonth == currentYearMonth }
+    }
 
     val monthCal = remember(calYear, calMonth) {
         Calendar.getInstance().apply {
@@ -94,9 +106,11 @@ fun StaffScreen(
         .filter { it.status == "ABSENT" || it.status == "HALF_DAY" }
         .sortedByDescending { it.dateKey }
 
-    val staffTotalAdvance = remember(advanceList, selectedStaff) {
+    val staffTotalAdvance = remember(advanceList, selectedStaff, currentYearMonth) {
         val sid = selectedStaff?.id ?: -1L
-        advanceList.filter { it.staffId == sid }.sumOf { it.amount }
+        advanceList.filter { adv ->
+            adv.staffId == sid && adv.effectiveYearMonth() == currentYearMonth
+        }.sumOf { it.amount }
     }
 
     val monthlySalary = selectedStaff?.monthlySalary ?: 0.0
@@ -298,19 +312,38 @@ fun StaffScreen(
                                         )
                                     }
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onOpenAdvanceReport(selectedStaff.id, calYear, calMonth) }
+                                            .padding(vertical = 4.dp)
+                                            .testTag("staff_advance_row"),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            s.advanceLabel,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (staffTotalAdvance > 0.005) ext.danger else ext.mutedText,
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                s.advanceLabel,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (staffTotalAdvance > 0.005) ext.danger else MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Icon(
+                                                Icons.Outlined.Assessment,
+                                                contentDescription = if (s.isEn) "Advance Report" else "অগ্রিম রিপোর্ট",
+                                                tint = if (staffTotalAdvance > 0.005) ext.danger else MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
                                         Text(
                                             "- ${BengaliFormat.formatTaka(staffTotalAdvance)}",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = if (staffTotalAdvance > 0.005) ext.danger else ext.mutedText,
+                                            fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier.testTag("staff_advance_deduction_text")
                                         )
                                     }
@@ -369,6 +402,89 @@ fun StaffScreen(
                                             fontWeight = FontWeight.Bold,
                                             color = if (excessDeduction > 0) ext.danger else ext.success
                                         )
+                                    }
+                                }
+
+                                // Salary Payment Action / Permanent Paid Status
+                                if (currentSalaryPayment == null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = ext.subtleSurface,
+                                        border = BorderStroke(1.dp, ext.cardBorder),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = if (s.isEn) "Pay Salary" else "বেতন পরিশোধ করুন",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    onMarkSalaryPaid(selectedStaff.id, currentYearMonth, netSalary)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("staff_pay_salary_btn")
+                                            ) {
+                                                Text(
+                                                    text = if (s.isEn) "Pay" else "পরিশোধ",
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = ext.successBg,
+                                        border = BorderStroke(1.dp, ext.success.copy(alpha = 0.35f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("staff_salary_paid_status")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = ext.success,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Text(
+                                                    text = if (s.isEn) "Salary Paid" else "বেতন পরিশোধ হয়েছে",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = ext.success
+                                                )
+                                            }
+                                            Text(
+                                                text = BengaliFormat.formatCompactDateTime(currentSalaryPayment.paidAtTimestamp),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = ext.success,
+                                                textAlign = TextAlign.End
+                                            )
+                                        }
                                     }
                                 }
                             }

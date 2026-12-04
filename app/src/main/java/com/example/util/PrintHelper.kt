@@ -996,6 +996,176 @@ object PrintHelper {
         printHtml(context, "${shopName}_${staffName}_Advance_${monthLabel}", html)
     }
 
+    fun writeStaffAdvanceReportPdf(
+        context: Context,
+        outputUri: Uri,
+        shopName: String,
+        shopPhone: String,
+        shopAddress: String,
+        staff: com.example.data.local.StaffEntity,
+        advances: List<com.example.data.local.StaffAdvanceEntity>,
+        netPayable: Double,
+        isEnglish: Boolean = BengaliFormat.isEnglish
+    ): Boolean {
+        return try {
+            val baseTypeface = ResourcesCompat.getFont(context, R.font.hind_siliguri) ?: Typeface.DEFAULT
+            val pdf = PdfDocument()
+            val pageWidth = 595
+            val pageHeight = 842
+            val margin = 32f
+
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.create(baseTypeface, Typeface.BOLD)
+                textSize = 18f
+                color = Color.parseColor("#A93750")
+            }
+            val boldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.create(baseTypeface, Typeface.BOLD)
+                textSize = 11.5f
+                color = Color.parseColor("#2D141C")
+            }
+            val mutedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = baseTypeface
+                textSize = 9.5f
+                color = Color.parseColor("#70505A")
+            }
+            val greenLeftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = baseTypeface
+                textSize = 9.5f
+                color = Color.parseColor("#1E8E5A")
+            }
+            val redPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.create(baseTypeface, Typeface.BOLD)
+                textSize = 10.5f
+                color = Color.parseColor("#C44D66")
+                textAlign = Paint.Align.RIGHT
+            }
+            val rightBoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.create(baseTypeface, Typeface.BOLD)
+                textSize = 10.5f
+                color = Color.parseColor("#2D141C")
+                textAlign = Paint.Align.RIGHT
+            }
+            val linePaint = Paint().apply {
+                color = Color.parseColor("#EFD4DB")
+                strokeWidth = 1f
+            }
+            val roseBgPaint = Paint().apply { color = Color.parseColor("#FFF6F8") }
+            val debitBgPaint = Paint().apply { color = Color.parseColor("#FDECEF") }
+
+            val totalAdv = advances.sumOf { it.amount }
+            val chronological = advances.sortedWith(compareBy<com.example.data.local.StaffAdvanceEntity> { it.timestamp }.thenBy { it.id })
+            val runningMap = mutableMapOf<Long, Double>()
+            var running = 0.0
+            for (adv in chronological) {
+                running += adv.amount
+                runningMap[adv.id] = running
+            }
+            val ordered = chronological.reversed()
+
+            val col1End = margin + 290f
+            val col2End = col1End + 115f
+            val col3End = pageWidth - margin
+
+            var pageNumber = 1
+            var page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+            var canvas = page.canvas
+            var y = 40f
+
+            fun drawHeader() {
+                canvas.drawText(shopName, margin, y, titlePaint)
+                y += 16f
+                canvas.drawText(
+                    "$shopAddress | ${if (isEnglish) "Phone" else "ফোন"}: ${BengaliFormat.toEnglishDigits(shopPhone)}",
+                    margin,
+                    y,
+                    mutedPaint
+                )
+                y += 14f
+                canvas.drawLine(margin, y, pageWidth - margin, y, linePaint)
+                y += 18f
+
+                canvas.drawRect(margin, y - 12f, pageWidth - margin, y + 36f, roseBgPaint)
+                canvas.drawText(
+                    "${if (isEnglish) "Staff" else "স্টাফ"}: ${staff.name} (${staff.role})",
+                    margin + 8f,
+                    y + 4f,
+                    boldPaint
+                )
+                canvas.drawText(
+                    "${if (isEnglish) "Phone" else "ফোন"}: ${BengaliFormat.toEnglishDigits(staff.phone.ifBlank { "-" })}",
+                    margin + 8f,
+                    y + 22f,
+                    mutedPaint
+                )
+                canvas.drawText(
+                    "${if (isEnglish) "Total Advance" else "মোট অগ্রিম"}: ${BengaliFormat.formatTaka(totalAdv)}",
+                    pageWidth - margin - 8f,
+                    y + 12f,
+                    redPaint
+                )
+                y += 50f
+
+                canvas.drawLine(margin, y, col3End, y, linePaint)
+                y += 16f
+                canvas.drawText(if (isEnglish) "Date & Description" else "তারিখ ও বিবরণ", margin + 4f, y, boldPaint)
+                canvas.drawText(if (isEnglish) "Given" else "প্রদান/দিলাম", col2End - 6f, y, redPaint)
+                canvas.drawText(if (isEnglish) "Total Paid" else "মোট প্রদেয়", col3End - 6f, y, rightBoldPaint)
+                y += 8f
+                canvas.drawLine(margin, y, col3End, y, linePaint)
+            }
+
+            drawHeader()
+
+            for (adv in ordered) {
+                if (y > pageHeight - 84f) {
+                    pdf.finishPage(page)
+                    pageNumber++
+                    page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+                    canvas = page.canvas
+                    y = 40f
+                    drawHeader()
+                }
+                val rowTop = y
+                val rowHeight = 40f
+                canvas.drawRect(col1End, rowTop, col2End, rowTop + rowHeight, debitBgPaint)
+
+                canvas.drawText(BengaliFormat.formatCompactDateTime(adv.timestamp), margin + 4f, rowTop + 13f, greenLeftPaint)
+                canvas.drawText(if (isEnglish) "Advance Given" else "অ্যাডভান্স প্রদান", margin + 4f, rowTop + 26f, boldPaint)
+                val desc = adv.note.ifBlank { if (isEnglish) "Salary Advance" else "বেতন অ্যাডভান্স" }
+                val shortDesc = if (desc.length > 40) desc.take(39) + "…" else desc
+                canvas.drawText(shortDesc, margin + 4f, rowTop + 37f, mutedPaint)
+
+                canvas.drawText(BengaliFormat.formatNumber(adv.amount), col2End - 6f, rowTop + 25f, redPaint)
+                canvas.drawText(BengaliFormat.formatTaka(runningMap[adv.id] ?: adv.amount), col3End - 6f, rowTop + 25f, rightBoldPaint)
+
+                y += rowHeight
+                canvas.drawLine(margin, y, col3End, y, linePaint)
+            }
+
+            y += 18f
+            canvas.drawText(if (isEnglish) "Total" else "মোট", margin + 4f, y, boldPaint)
+            canvas.drawText(BengaliFormat.formatNumber(totalAdv), col2End - 6f, y, redPaint)
+            canvas.drawText(BengaliFormat.formatTaka(totalAdv), col3End - 6f, y, rightBoldPaint)
+            y += 20f
+            canvas.drawText(
+                "${if (isEnglish) "Net Salary Payable" else "সব হিসাব শেষে মোট প্রদেয়"}: ${BengaliFormat.formatTaka(netPayable)}",
+                margin + 4f,
+                y,
+                boldPaint
+            )
+
+            pdf.finishPage(page)
+            context.contentResolver.openOutputStream(outputUri)?.use { out ->
+                pdf.writeTo(out)
+            }
+            pdf.close()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun printHtml(context: Context, jobName: String, html: String) {
         val webView = WebView(context)
         webView.webViewClient = object : WebViewClient() {

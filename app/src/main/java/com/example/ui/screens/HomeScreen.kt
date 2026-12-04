@@ -94,7 +94,7 @@ fun HomeScreen(
             ModuleTile(s.modSales, Icons.Filled.PointOfSale, Routes.POS_SALE, Color(0xFF16A34A)),
             ModuleTile(s.modOrders, Icons.Filled.ShoppingBag, Routes.ORDERS, Color(0xFFD97706)),
             ModuleTile(s.modPurchase, Icons.Filled.AddShoppingCart, Routes.PURCHASE, Color(0xFF2563EB)),
-            ModuleTile(s.modAdvance, Icons.Filled.MonetizationOn, Routes.STAFF_ADVANCE, Color(0xFFDC2626)),
+            ModuleTile(s.modNotes, Icons.Filled.EditNote, Routes.BUSINESS_NOTES, Color(0xFF0EA5E9)),
             ModuleTile(s.modCatalog, Icons.Filled.Category, Routes.CATALOG, Color(0xFF7C3AED)),
             ModuleTile(s.modDelivered, Icons.Filled.CheckCircle, Routes.DELIVERED_ORDERS, Color(0xFF059669)),
             ModuleTile(s.modMonthlyOrders, Icons.Filled.CalendarMonth, Routes.MONTHLY_ORDERS, Color(0xFFDB2777)),

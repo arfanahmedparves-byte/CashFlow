@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -39,6 +40,7 @@ import com.example.ui.components.EmptyStateView
 import com.example.ui.components.SmoothReveal
 import com.example.ui.theme.LocalDragonColors
 import com.example.util.BengaliFormat
+import com.example.util.LocalAppStrings
 import com.example.util.PrintHelper
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -392,149 +394,534 @@ fun BusinessNotesScreen(
     notes: List<BusinessNoteEntity>,
     onBack: () -> Unit,
     onAddNote: (title: String, content: String, tag: String, isPinned: Boolean) -> Unit,
+    onUpdateNote: (note: BusinessNoteEntity, silent: Boolean) -> Unit = { _, _ -> },
     onDeleteNote: (Long) -> Unit
 ) {
     val ext = LocalDragonColors.current
-    var showAddDialog by remember { mutableStateOf(false) }
+    val s = LocalAppStrings.current
+
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedTagFilter by remember { mutableStateOf("ALL") }
+    var showEditorDialog by remember { mutableStateOf(false) }
+    var editingNote by remember { mutableStateOf<BusinessNoteEntity?>(null) }
+    var noteToDelete by remember { mutableStateOf<BusinessNoteEntity?>(null) }
+
+    val availableTags = remember {
+        listOf("টাকা ধার", "বকেয়া", "ক্রয়", "জরুরি", "সাধারণ")
+    }
+
+    fun tagDisplayLabel(tag: String): String = if (!s.isEn) tag else when (tag) {
+        "টাকা ধার" -> "Money Lent"
+        "বকেয়া" -> "Due / Receivable"
+        "ক্রয়" -> "Purchase"
+        "জরুরি" -> "Urgent"
+        else -> "General"
+    }
+
+    @Composable
+    fun tagColors(tag: String): Pair<Color, Color> = when (tag) {
+        "টাকা ধার" -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
+        "বকেয়া" -> ext.dangerBg to ext.danger
+        "জরুরি" -> ext.dangerBg to ext.danger
+        "ক্রয়" -> ext.successBg to ext.success
+        else -> ext.subtleSurface to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    val filteredNotes = remember(notes, searchQuery, selectedTagFilter) {
+        val q = searchQuery.trim().lowercase()
+        notes.filter { n ->
+            val matchesTag = selectedTagFilter == "ALL" || n.tag == selectedTagFilter
+            val matchesSearch = q.isBlank() ||
+                n.title.lowercase().contains(q) ||
+                n.content.lowercase().contains(q) ||
+                n.tag.lowercase().contains(q)
+            matchesTag && matchesSearch
+        }
+    }
+
+    val pinnedCount = remember(notes) { notes.count { it.isPinned } }
+    val lendingCount = remember(notes) { notes.count { it.tag == "টাকা ধার" || it.tag == "বকেয়া" } }
 
     Scaffold(
         topBar = {
             DragonSubTopBar(
-                title = "ব্যবসায়িক নোট",
-                subtitle = "মোট ${BengaliFormat.toBengaliDigits(notes.size)}টি সংরক্ষিত নোট",
+                title = s.modNotes,
+                subtitle = if (s.isEn) {
+                    "${notes.size} saved notes • $pinnedCount pinned"
+                } else {
+                    "মোট ${BengaliFormat.toBengaliDigits(notes.size)}টি নোট • পিন করা ${BengaliFormat.toBengaliDigits(pinnedCount)}টি"
+                },
                 onBack = onBack
             )
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = { showAddDialog = true },
+                onClick = {
+                    editingNote = null
+                    showEditorDialog = true
+                },
                 icon = { Icon(Icons.Filled.NoteAdd, contentDescription = null) },
-                text = { Text("নতুন নোট") },
+                text = { Text(if (s.isEn) "New Note" else "নতুন নোট") },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = Color.White,
                 modifier = Modifier.testTag("add_note_fab")
             )
         }
     ) { innerPadding ->
-        if (notes.isEmpty()) {
-            EmptyStateView(
-                icon = Icons.Outlined.EditNote,
-                title = "কোনো ব্যবসায়িক নোট নেই",
-                subtitle = "গুরুত্বপূর্ণ বাজার তালিকা বা রিমাইন্ডার লিখে রাখুন",
-                modifier = Modifier.padding(innerPadding)
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .background(MaterialTheme.colorScheme.background),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 88.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            // Summary + Search + Filter Header
+            Surface(
+                shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 2.dp,
+                shadowElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                itemsIndexed(notes, key = { _, n -> n.id }) { idx, note ->
-                    val cardNode: @Composable () -> Unit = {
-                    DragonCard(
-                        containerColor = if (note.isPinned) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                        else MaterialTheme.colorScheme.surface
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    if (note.isPinned) {
-                                        Icon(
-                                            Icons.Filled.PushPin,
-                                            contentDescription = "পিন করা",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                    }
-                                    Text(note.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                Surface(shape = RoundedCornerShape(6.dp), color = ext.subtleSurface) {
-                                    Text(
-                                        note.tag,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-                                IconButton(onClick = { onDeleteNote(note.id) }) {
-                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "মুছুন", tint = ext.danger)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ext.subtleSurface,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                Text(
+                                    text = if (s.isEn) "All Notes" else "মোট নোট",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.mutedText
+                                )
+                                Text(
+                                    text = BengaliFormat.toBengaliDigits(notes.size),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                Text(
+                                    text = if (s.isEn) "Lending / Due" else "টাকা ধার/বকেয়া",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = BengaliFormat.toBengaliDigits(lendingCount),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ext.successBg.copy(alpha = 0.7f),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                Text(
+                                    text = if (s.isEn) "Pinned" else "পিন করা",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.success
+                                )
+                                Text(
+                                    text = BengaliFormat.toBengaliDigits(pinnedCount),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ext.success
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                if (s.isEn) "Search lending, reminders or notes..."
+                                else "কাউকে টাকা ধার, বাজার বা রিমাইন্ডার খুঁজুন...",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = s.clear)
                                 }
                             }
-                            Text(note.content, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                BengaliFormat.formatDateTime(note.updatedAt),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ext.mutedText
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("business_notes_search")
+                    )
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            FilterChip(
+                                selected = selectedTagFilter == "ALL",
+                                onClick = { selectedTagFilter = "ALL" },
+                                label = { Text(if (s.isEn) "All" else "সব") }
+                            )
+                        }
+                        items(availableTags) { tag ->
+                            FilterChip(
+                                selected = selectedTagFilter == tag,
+                                onClick = {
+                                    selectedTagFilter = if (selectedTagFilter == tag) "ALL" else tag
+                                },
+                                label = { Text(tagDisplayLabel(tag)) }
                             )
                         }
                     }
-                    }
-                    if (idx < 6) {
-                        SmoothReveal(index = idx) { cardNode() }
-                    } else {
-                        cardNode()
+                }
+            }
+
+            if (filteredNotes.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    EmptyStateView(
+                        icon = Icons.Outlined.EditNote,
+                        title = if (notes.isEmpty()) {
+                            if (s.isEn) "No business notes yet" else "কোনো ব্যবসায়িক নোট নেই"
+                        } else {
+                            if (s.isEn) "No matching notes" else "এই ফিল্টারে কোনো নোট পাওয়া যায়নি"
+                        },
+                        subtitle = if (s.isEn) {
+                            "Record money lent, reminders, market lists or important notes"
+                        } else {
+                            "কাউকে টাকা ধার দেওয়া, বাজার তালিকা বা জরুরি রিমাইন্ডার লিখে রাখুন"
+                        }
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 92.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    itemsIndexed(filteredNotes, key = { _, n -> n.id }) { idx, note ->
+                        val (badgeBg, badgeFg) = tagColors(note.tag)
+                        val cardNode: @Composable () -> Unit = {
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = if (note.isPinned) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                border = BorderStroke(
+                                    width = if (note.isPinned) 1.5.dp else 1.dp,
+                                    color = if (note.isPinned) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                    } else {
+                                        ext.cardBorder
+                                    }
+                                ),
+                                tonalElevation = if (note.isPinned) 2.dp else 1.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.medium)
+                                    .clickable {
+                                        editingNote = note
+                                        showEditorDialog = true
+                                    }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = badgeBg
+                                            ) {
+                                                Text(
+                                                    text = tagDisplayLabel(note.tag),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = badgeFg,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                            if (note.isPinned) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Filled.PushPin,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(12.dp)
+                                                        )
+                                                        Text(
+                                                            text = if (s.isEn) "Pinned" else "পিন",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = {
+                                                    onUpdateNote(note.copy(isPinned = !note.isPinned), true)
+                                                },
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (note.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                                                    contentDescription = if (s.isEn) "Toggle Pin" else "পিন পরিবর্তন",
+                                                    tint = if (note.isPinned) MaterialTheme.colorScheme.primary else ext.mutedText,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { noteToDelete = note },
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.DeleteOutline,
+                                                    contentDescription = s.delete,
+                                                    tint = ext.danger,
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Text(
+                                        text = note.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+
+                                    Text(
+                                        text = note.content,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Schedule,
+                                                contentDescription = null,
+                                                tint = ext.mutedText,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = BengaliFormat.formatDateTime(note.updatedAt),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ext.mutedText
+                                            )
+                                        }
+                                        Text(
+                                            text = if (s.isEn) "Tap to edit" else "এডিট করতে ট্যাপ করুন",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (idx < 6) {
+                            SmoothReveal(index = idx) { cardNode() }
+                        } else {
+                            cardNode()
+                        }
                     }
                 }
             }
         }
     }
 
-    if (showAddDialog) {
-        var title by remember { mutableStateOf("") }
-        var content by remember { mutableStateOf("") }
-        var tag by remember { mutableStateOf("সাধারণ") }
-        var pinned by remember { mutableStateOf(false) }
+    if (showEditorDialog) {
+        val currentEdit = editingNote
+        var title by remember(currentEdit) { mutableStateOf(currentEdit?.title.orEmpty()) }
+        var content by remember(currentEdit) { mutableStateOf(currentEdit?.content.orEmpty()) }
+        var amountHelper by remember(currentEdit) { mutableStateOf("") }
+        var tag by remember(currentEdit) { mutableStateOf(currentEdit?.tag ?: "টাকা ধার") }
+        var pinned by remember(currentEdit) { mutableStateOf(currentEdit?.isPinned ?: false) }
 
         AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            title = { Text("নতুন ব্যবসায়িক নোট") },
+            onDismissRequest = { showEditorDialog = false },
+            title = {
+                Text(
+                    if (currentEdit != null) {
+                        if (s.isEn) "Edit Note" else "নোট সম্পাদনা"
+                    } else {
+                        if (s.isEn) "New Business Note" else "নতুন ব্যবসায়িক নোট"
+                    }
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(availableTags) { t ->
+                            FilterChip(
+                                selected = tag == t,
+                                onClick = { tag = t },
+                                label = { Text(tagDisplayLabel(t)) }
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = title,
                         onValueChange = { title = it },
-                        label = { Text("শিরোনাম *") },
+                        label = {
+                            Text(
+                                if (tag == "টাকা ধার") {
+                                    if (s.isEn) "Person Name / Title *" else "ব্যক্তির নাম / শিরোনাম *"
+                                } else {
+                                    if (s.isEn) "Title *" else "শিরোনাম *"
+                                }
+                            )
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (currentEdit == null && (tag == "টাকা ধার" || tag == "বকেয়া")) {
+                        OutlinedTextField(
+                            value = amountHelper,
+                            onValueChange = { amountHelper = it },
+                            label = { Text(if (s.isEn) "Amount (৳ Optional)" else "টাকার পরিমাণ (ঐচ্ছিক)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     OutlinedTextField(
                         value = content,
                         onValueChange = { content = it },
-                        label = { Text("বিস্তারিত নোট *") },
+                        label = { Text(if (s.isEn) "Note Details *" else "বিস্তারিত বিবরণ *") },
                         minLines = 3,
                         maxLines = 5,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("সাধারণ", "ক্রয়", "বকেয়া", "জরুরি")) { t ->
-                            FilterChip(selected = tag == t, onClick = { tag = t }, label = { Text(t) })
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { pinned = !pinned },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Checkbox(checked = pinned, onCheckedChange = { pinned = it })
-                        Text("উপরে পিন করে রাখুন")
+                        Text(if (s.isEn) "Pin to top" else "উপরে পিন করে রাখুন")
                     }
                 }
             },
             confirmButton = {
+                val parsedAmt = BengaliFormat.parseAmount(amountHelper)
+                val canSave = title.isNotBlank() && (content.isNotBlank() || parsedAmt > 0.0)
                 Button(
                     onClick = {
-                        if (title.isNotBlank() && content.isNotBlank()) {
-                            onAddNote(title, content, tag, pinned)
-                            showAddDialog = false
+                        val finalContent = buildString {
+                            if (currentEdit == null && parsedAmt > 0.0) {
+                                append(
+                                    if (s.isEn) "Amount: ${BengaliFormat.formatTaka(parsedAmt)}"
+                                    else "টাকার পরিমাণ: ${BengaliFormat.formatTaka(parsedAmt)}"
+                                )
+                                if (content.isNotBlank()) append("\n")
+                            }
+                            append(content.trim())
+                        }.trim()
+                        if (title.isNotBlank() && finalContent.isNotBlank()) {
+                            if (currentEdit != null) {
+                                onUpdateNote(
+                                    currentEdit.copy(
+                                        title = title.trim(),
+                                        content = finalContent,
+                                        tag = tag,
+                                        isPinned = pinned
+                                    ),
+                                    false
+                                )
+                            } else {
+                                onAddNote(title.trim(), finalContent, tag, pinned)
+                            }
+                            showEditorDialog = false
                         }
                     },
-                    enabled = title.isNotBlank() && content.isNotBlank()
-                ) { Text("সংরক্ষণ") }
+                    enabled = canSave
+                ) { Text(s.save) }
             },
-            dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text("বাতিল") } }
+            dismissButton = {
+                TextButton(onClick = { showEditorDialog = false }) { Text(s.cancel) }
+            }
+        )
+    }
+
+    if (noteToDelete != null) {
+        val target = noteToDelete!!
+        AlertDialog(
+            onDismissRequest = { noteToDelete = null },
+            title = { Text(if (s.isEn) "Delete Note?" else "নোট মুছে ফেলবেন?") },
+            text = {
+                Text(
+                    if (s.isEn) "Delete \"${target.title}\"?"
+                    else "\"${target.title}\" নোটটি স্থায়ীভাবে মুছে ফেলবেন?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteNote(target.id)
+                        noteToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.danger, contentColor = Color.White)
+                ) { Text(s.delete) }
+            },
+            dismissButton = {
+                TextButton(onClick = { noteToDelete = null }) { Text(s.cancel) }
+            }
         )
     }
 }

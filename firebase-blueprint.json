@@ -229,10 +229,25 @@
         "amount": { "type": "number" },
         "note": { "type": "string" },
         "txTimestamp": { "type": "integer" },
+        "sheetYearMonth": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["staffId", "amount", "note", "txTimestamp", "createdAt", "updatedAt"]
+    },
+    "StaffSalaryPayment": {
+      "title": "StaffSalaryPayment",
+      "description": "Monthly salary payment status with auto-recorded timestamp.",
+      "type": "object",
+      "properties": {
+        "staffId": { "type": "integer" },
+        "yearMonth": { "type": "string" },
+        "paidAmount": { "type": "number" },
+        "paidAtTimestamp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["staffId", "yearMonth", "paidAmount", "paidAtTimestamp", "createdAt", "updatedAt"]
     },
     "BusinessNote": {
       "title": "BusinessNote",
@@ -325,6 +340,10 @@
     "/users/{userId}/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/AppNotification" },
       "description": "In-app notifications owned by the signed-in user."
+    },
+    "/users/{userId}/staffSalaryPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/StaffSalaryPayment" },
+      "description": "Monthly salary payment confirmations owned by the signed-in user."
     }
   }
 }

@@ -215,7 +215,35 @@ data class StaffAdvanceEntity(
     val staffId: Long,
     val amount: Double,
     val note: String = "",
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val sheetYearMonth: String = ""
+) {
+    fun effectiveYearMonth(): String {
+        if (sheetYearMonth.length == 7 && sheetYearMonth[4] == '-' &&
+            sheetYearMonth.substring(0, 4).all { it.isDigit() } &&
+            sheetYearMonth.substring(5, 7).all { it.isDigit() }
+        ) {
+            return sheetYearMonth
+        }
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = timestamp }
+        return "${cal.get(java.util.Calendar.YEAR)}-${(cal.get(java.util.Calendar.MONTH) + 1).toString().padStart(2, '0')}"
+    }
+
+    fun effectiveYearMonthPair(): Pair<Int, Int> {
+        val ym = effectiveYearMonth()
+        val year = ym.substring(0, 4).toIntOrNull() ?: 2026
+        val monthOneBased = ym.substring(5, 7).toIntOrNull() ?: 1
+        return year to (monthOneBased - 1).coerceIn(0, 11)
+    }
+}
+
+@Entity(tableName = "staff_salary_payments")
+data class StaffSalaryPaymentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val staffId: Long,
+    val yearMonth: String, // yyyy-MM
+    val paidAmount: Double = 0.0,
+    val paidAtTimestamp: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "business_notes")

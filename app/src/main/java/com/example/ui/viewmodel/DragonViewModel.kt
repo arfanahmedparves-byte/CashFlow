@@ -92,6 +92,9 @@ class DragonViewModel(
     val staffAdvances: StateFlow<List<StaffAdvanceEntity>> = repository.staffAdvances
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val staffSalaryPayments: StateFlow<List<StaffSalaryPaymentEntity>> = repository.staffSalaryPayments
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val notes: StateFlow<List<BusinessNoteEntity>> = repository.notes
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -629,11 +632,26 @@ class DragonViewModel(
         }
     }
 
-    fun addStaffAdvance(staffId: Long, amount: Double, note: String, timestamp: Long = System.currentTimeMillis()) {
+    fun addStaffAdvance(
+        staffId: Long,
+        amount: Double,
+        note: String,
+        timestamp: Long = System.currentTimeMillis(),
+        sheetYearMonth: String = ""
+    ) {
         viewModelScope.launch {
-            repository.addStaffAdvance(staffId, amount, note, timestamp)
+            repository.addStaffAdvance(staffId, amount, note, timestamp, sheetYearMonth)
             _snackbarEvents.tryEmit(
                 if (BengaliFormat.isEnglish) "Advance saved" else "বেতন অ্যাডভান্স সংরক্ষিত হয়েছে"
+            )
+        }
+    }
+
+    fun updateStaffAdvance(advance: StaffAdvanceEntity) {
+        viewModelScope.launch {
+            repository.updateStaffAdvance(advance)
+            _snackbarEvents.tryEmit(
+                if (BengaliFormat.isEnglish) "Advance updated" else "অ্যাডভান্স তথ্য আপডেট হয়েছে"
             )
         }
     }
@@ -647,17 +665,41 @@ class DragonViewModel(
         }
     }
 
+    fun markStaffSalaryPaid(staffId: Long, yearMonth: String, paidAmount: Double) {
+        viewModelScope.launch {
+            repository.markStaffSalaryPaid(staffId, yearMonth, paidAmount)
+            _snackbarEvents.tryEmit(
+                if (BengaliFormat.isEnglish) "Salary marked as paid" else "বেতন পরিশোধ হয়েছে"
+            )
+        }
+    }
+
     fun addNote(title: String, content: String, tag: String, isPinned: Boolean = false) {
         viewModelScope.launch {
             repository.addNote(title, content, tag, isPinned)
-            _snackbarEvents.tryEmit("নোট সংরক্ষিত হয়েছে")
+            _snackbarEvents.tryEmit(
+                if (BengaliFormat.isEnglish) "Note saved" else "নোট সংরক্ষিত হয়েছে"
+            )
+        }
+    }
+
+    fun updateNote(note: BusinessNoteEntity, silent: Boolean = false) {
+        viewModelScope.launch {
+            repository.updateNote(note)
+            if (!silent) {
+                _snackbarEvents.tryEmit(
+                    if (BengaliFormat.isEnglish) "Note updated" else "নোট আপডেট হয়েছে"
+                )
+            }
         }
     }
 
     fun deleteNote(id: Long) {
         viewModelScope.launch {
             repository.deleteNote(id)
-            _snackbarEvents.tryEmit("নোট মুছে ফেলা হয়েছে")
+            _snackbarEvents.tryEmit(
+                if (BengaliFormat.isEnglish) "Note deleted" else "নোট মুছে ফেলা হয়েছে"
+            )
         }
     }
 

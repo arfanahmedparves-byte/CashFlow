@@ -444,6 +444,51 @@ test("Staff, Attendance, Advances, Notes & Notifications: owner CRUD succeeds; i
       amount: 1000,
       note: "অগ্রিম",
       txTimestamp: 1700000002000,
+      sheetYearMonth: "2026-11",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("staffAdvances").doc("703").update({
+      amount: 1500,
+      note: "পরিবর্তিত অগ্রিম",
+      txTimestamp: 1700000002500,
+      sheetYearMonth: "2026-11",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("staffAdvances").doc("704").set({
+      staffId: 701,
+      amount: 500,
+      note: "অগ্রিম",
+      txTimestamp: 1700000002000,
+      sheetYearMonth: "invalid-month",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("staffSalaryPayments").doc("706").set({
+      staffId: 701,
+      yearMonth: "2026-11",
+      paidAmount: 4633.33,
+      paidAtTimestamp: 1700000002900,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("staffSalaryPayments").doc("707").set({
+      staffId: 701,
+      yearMonth: "invalid",
+      paidAmount: 1000,
+      paidAtTimestamp: 1700000002900,
       createdAt: created,
       updatedAt: created,
     })

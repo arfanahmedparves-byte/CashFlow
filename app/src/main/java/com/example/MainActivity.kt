@@ -650,37 +650,50 @@ private fun MainAppShell(
                         )
                     }
 
-                    composable(Routes.STAFF_ADVANCE) {
-                        val staffList by vm.staffList.collectAsStateWithLifecycle()
-                        val staffAdvances by vm.staffAdvances.collectAsStateWithLifecycle()
-                        StaffAdvanceListScreen(
-                            staffList = staffList,
-                            advanceList = staffAdvances,
+                    composable(Routes.BUSINESS_NOTES) {
+                        val notes by vm.notes.collectAsStateWithLifecycle()
+                        BusinessNotesScreen(
+                            notes = notes,
                             onBack = { navController.popBackStack() },
-                            onOpenStaffAdvance = { sid ->
-                                navController.navigate(Routes.staffAdvanceDetail(sid))
+                            onAddNote = { title, content, tag, isPinned ->
+                                vm.addNote(title, content, tag, isPinned)
                             },
-                            onOpenStaffModule = {
-                                navController.navigate(Routes.STAFF)
+                            onUpdateNote = { updated, silent ->
+                                vm.updateNote(updated, silent)
+                            },
+                            onDeleteNote = { id ->
+                                vm.deleteNote(id)
                             }
                         )
                     }
 
                     composable(
                         route = Routes.STAFF_ADVANCE_DETAIL,
-                        arguments = listOf(navArgument("staffId") { type = NavType.LongType })
+                        arguments = listOf(
+                            navArgument("staffId") { type = NavType.LongType },
+                            navArgument("year") { type = NavType.IntType; defaultValue = -1 },
+                            navArgument("month") { type = NavType.IntType; defaultValue = -1 }
+                        )
                     ) { backStack ->
                         val staffList by vm.staffList.collectAsStateWithLifecycle()
                         val staffAdvances by vm.staffAdvances.collectAsStateWithLifecycle()
+                        val staffAttendance by vm.staffAttendance.collectAsStateWithLifecycle()
                         val staffId = backStack.arguments?.getLong("staffId") ?: -1L
+                        val initialYear = backStack.arguments?.getInt("year") ?: -1
+                        val initialMonth = backStack.arguments?.getInt("month") ?: -1
                         val staff = staffList.firstOrNull { it.id == staffId }
                         StaffAdvanceDetailScreen(
                             staff = staff,
                             advanceList = staffAdvances,
+                            attendanceList = staffAttendance,
+                            initialYear = initialYear,
+                            initialMonth = initialMonth,
                             settings = settings,
                             onBack = { navController.popBackStack() },
-                            onAddAdvance = { sid, amt, n, ts -> vm.addStaffAdvance(sid, amt, n, ts) },
-                            onDeleteAdvance = { advId -> vm.deleteStaffAdvance(advId) }
+                            onAddAdvance = { sid, amt, n, ts, sheetYm -> vm.addStaffAdvance(sid, amt, n, ts, sheetYm) },
+                            onUpdateAdvance = { adv -> vm.updateStaffAdvance(adv) },
+                            onDeleteAdvance = { advId -> vm.deleteStaffAdvance(advId) },
+                            onShowMessage = { vm.showToastMessage(it) }
                         )
                     }
 
@@ -732,16 +745,24 @@ private fun MainAppShell(
                         val staffList by vm.staffList.collectAsStateWithLifecycle()
                         val staffAttendance by vm.staffAttendance.collectAsStateWithLifecycle()
                         val staffAdvances by vm.staffAdvances.collectAsStateWithLifecycle()
+                        val staffSalaryPayments by vm.staffSalaryPayments.collectAsStateWithLifecycle()
                         StaffScreen(
                             staffList = staffList,
                             attendanceList = staffAttendance,
                             advanceList = staffAdvances,
+                            salaryPayments = staffSalaryPayments,
                             onBack = { navController.popBackStack() },
                             onEnsureAutoAttendance = { vm.ensureTodayAutoAttendance() },
                             onAddStaff = { n, r, p, s -> vm.addStaff(n, r, p, s) },
                             onUpdateStaff = { st -> vm.updateStaff(st) },
                             onDeleteStaff = { st -> vm.deleteStaff(st) },
-                            onSetAttendance = { sid, dKey, st, rsn -> vm.setAttendance(sid, dKey, st, rsn) }
+                            onSetAttendance = { sid, dKey, st, rsn -> vm.setAttendance(sid, dKey, st, rsn) },
+                            onOpenAdvanceReport = { sid, y, m ->
+                                navController.navigate(Routes.staffAdvanceDetail(sid, y, m))
+                            },
+                            onMarkSalaryPaid = { sid, ym, amt ->
+                                vm.markStaffSalaryPaid(sid, ym, amt)
+                            }
                         )
                     }
 
