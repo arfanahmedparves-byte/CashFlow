@@ -105,6 +105,23 @@ fun CustomerLedgerScreen(
         base.sortedWith(compareByDescending<LedgerEntryEntity> { it.timestamp }.thenByDescending { it.id })
     }
 
+    val lastPaymentEntry = remember(entries) {
+        entries
+            .filter { it.depositAmount > 0.005 }
+            .maxWithOrNull(compareBy<LedgerEntryEntity> { it.timestamp }.thenBy { it.id })
+    }
+
+    fun buildCurrentTagadaMessage(): String {
+        val c = customer ?: return ""
+        return PrintHelper.buildTagadaMessage(
+            shopName = settings.shopName,
+            customerName = c.name,
+            dueAmount = c.currentBalance.coerceAtLeast(0.0),
+            lastPaymentDateMillis = lastPaymentEntry?.timestamp,
+            lastPaymentAmount = lastPaymentEntry?.depositAmount ?: 0.0
+        )
+    }
+
     val totalSaleSum = remember(filteredEntries) { filteredEntries.sumOf { it.saleAmount } }
     val totalDepositSum = remember(filteredEntries) { filteredEntries.sumOf { it.depositAmount } }
 
@@ -302,7 +319,7 @@ fun CustomerLedgerScreen(
                             text = customer.name,
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
@@ -310,6 +327,28 @@ fun CustomerLedgerScreen(
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                        if (customer.address.isNotBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier.padding(top = 1.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.LocationOn,
+                                    contentDescription = "ঠিকানা",
+                                    tint = ext.mutedText,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = customer.address.trim(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.mutedText,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("customer_ledger_address")
+                                )
+                            }
+                        }
                     }
                     Column(
                         horizontalAlignment = Alignment.End,
@@ -321,12 +360,17 @@ fun CustomerLedgerScreen(
                             fontWeight = FontWeight.Bold,
                             color = balColor
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             IconButton(
                                 onClick = {
                                     context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${customer.phone}")))
                                 },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("ledger_header_call_btn")
                             ) {
                                 Icon(
                                     Icons.Outlined.Call,
@@ -336,7 +380,9 @@ fun CustomerLedgerScreen(
                             }
                             IconButton(
                                 onClick = { showTagadaDialog = true },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("ledger_header_msg_btn")
                             ) {
                                 Icon(
                                     Icons.Outlined.MailOutline,
@@ -363,6 +409,7 @@ fun CustomerLedgerScreen(
                     Row(
                         modifier = Modifier
                             .weight(1f)
+                            .minimumInteractiveComponentSize()
                             .clickable { showPromisedDatePicker = true }
                             .padding(vertical = 7.dp, horizontal = 4.dp),
                         horizontalArrangement = Arrangement.Center,
@@ -391,6 +438,7 @@ fun CustomerLedgerScreen(
                     Row(
                         modifier = Modifier
                             .weight(1f)
+                            .minimumInteractiveComponentSize()
                             .clickable { showTagadaDialog = true }
                             .padding(vertical = 7.dp, horizontal = 4.dp),
                         horizontalArrangement = Arrangement.Center,
@@ -712,11 +760,7 @@ fun CustomerLedgerScreen(
 
     // Tagada Message Dialog
     if (showTagadaDialog && customer != null) {
-        val msg = PrintHelper.buildTagadaMessage(
-            settings.shopName,
-            customer.name,
-            customer.currentBalance.coerceAtLeast(0.0)
-        )
+        val msg = buildCurrentTagadaMessage()
         AlertDialog(
             onDismissRequest = { showTagadaDialog = false },
             title = { Text("তাগাদা মেসেজ") },

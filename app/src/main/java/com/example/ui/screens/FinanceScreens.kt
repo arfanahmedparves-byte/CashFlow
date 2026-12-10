@@ -393,9 +393,10 @@ fun StatementCashboxScreen(
 fun BusinessNotesScreen(
     notes: List<BusinessNoteEntity>,
     onBack: () -> Unit,
-    onAddNote: (title: String, content: String, tag: String, isPinned: Boolean) -> Unit,
-    onUpdateNote: (note: BusinessNoteEntity, silent: Boolean) -> Unit = { _, _ -> },
-    onDeleteNote: (Long) -> Unit
+    onAddNote: (title: String, content: String, tag: String, isPinned: Boolean, timestamp: Long) -> Unit,
+    onUpdateNote: (note: BusinessNoteEntity, silent: Boolean, customUpdatedAt: Long?) -> Unit = { _, _, _ -> },
+    onDeleteNote: (Long) -> Unit,
+    onOpenLoanStatement: (partyName: String) -> Unit = {}
 ) {
     val ext = LocalDragonColors.current
     val s = LocalAppStrings.current
@@ -403,6 +404,7 @@ fun BusinessNotesScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedTagFilter by remember { mutableStateOf("ALL") }
     var showEditorDialog by remember { mutableStateOf(false) }
+    var showLoanEntryDialog by remember { mutableStateOf(false) }
     var editingNote by remember { mutableStateOf<BusinessNoteEntity?>(null) }
     var noteToDelete by remember { mutableStateOf<BusinessNoteEntity?>(null) }
 
@@ -427,9 +429,29 @@ fun BusinessNotesScreen(
         else -> ext.subtleSurface to MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    val filteredNotes = remember(notes, searchQuery, selectedTagFilter) {
+    val loanParties = remember(notes) {
+        LoanNoteCodec.groupParties(notes)
+    }
+
+    val nonLoanNotes = remember(notes) {
+        notes.filter { it.tag != LoanNoteCodec.LOAN_TAG }
+    }
+
+    val filteredLoanParties = remember(loanParties, searchQuery) {
         val q = searchQuery.trim().lowercase()
-        notes.filter { n ->
+        if (q.isBlank()) {
+            loanParties
+        } else {
+            loanParties.filter { party ->
+                party.displayName.lowercase().contains(q) ||
+                    party.entries.any { it.noteText.lowercase().contains(q) }
+            }
+        }
+    }
+
+    val filteredNonLoanNotes = remember(nonLoanNotes, searchQuery, selectedTagFilter) {
+        val q = searchQuery.trim().lowercase()
+        nonLoanNotes.filter { n ->
             val matchesTag = selectedTagFilter == "ALL" || n.tag == selectedTagFilter
             val matchesSearch = q.isBlank() ||
                 n.title.lowercase().contains(q) ||
@@ -439,17 +461,37 @@ fun BusinessNotesScreen(
         }
     }
 
-    val pinnedCount = remember(notes) { notes.count { it.isPinned } }
-    val lendingCount = remember(notes) { notes.count { it.tag == "টাকা ধার" || it.tag == "বকেয়া" } }
+    val allFeedItems = remember(filteredLoanParties, filteredNonLoanNotes, selectedTagFilter) {
+        if (selectedTagFilter != "ALL") {
+            emptyList()
+        } else {
+            (filteredLoanParties.map { BusinessAllFeedItem.LoanPartyItem(it) } +
+                filteredNonLoanNotes.map { BusinessAllFeedItem.RegularNoteItem(it) })
+                .sortedWith(
+                    compareByDescending<BusinessAllFeedItem> { it.sortPinned }
+                        .thenByDescending { it.sortTimestamp }
+                )
+        }
+    }
+
+    val totalDisplayCount = remember(loanParties, nonLoanNotes) {
+        loanParties.size + nonLoanNotes.size
+    }
+    val pinnedCount = remember(loanParties, nonLoanNotes) {
+        loanParties.count { it.isPinned } + nonLoanNotes.count { it.isPinned }
+    }
+    val totalLoanNet = remember(loanParties) { loanParties.sumOf { it.netBalance.coerceAtLeast(0.0) } }
+    val isLoanTab = selectedTagFilter == LoanNoteCodec.LOAN_TAG
+    val isAllTab = selectedTagFilter == "ALL"
 
     Scaffold(
         topBar = {
             DragonSubTopBar(
                 title = s.modNotes,
                 subtitle = if (s.isEn) {
-                    "${notes.size} saved notes • $pinnedCount pinned"
+                    "$totalDisplayCount saved items • $pinnedCount pinned"
                 } else {
-                    "মোট ${BengaliFormat.toBengaliDigits(notes.size)}টি নোট • পিন করা ${BengaliFormat.toBengaliDigits(pinnedCount)}টি"
+                    "মোট ${BengaliFormat.toBengaliDigits(totalDisplayCount)}টি হিসাব/নোট • পিন করা ${BengaliFormat.toBengaliDigits(pinnedCount)}টি"
                 },
                 onBack = onBack
             )
@@ -457,11 +499,28 @@ fun BusinessNotesScreen(
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = {
-                    editingNote = null
-                    showEditorDialog = true
+                    if (isLoanTab) {
+                        showLoanEntryDialog = true
+                    } else {
+                        editingNote = null
+                        showEditorDialog = true
+                    }
                 },
-                icon = { Icon(Icons.Filled.NoteAdd, contentDescription = null) },
-                text = { Text(if (s.isEn) "New Note" else "নতুন নোট") },
+                icon = {
+                    Icon(
+                        if (isLoanTab) Icons.Filled.AddCard else Icons.Filled.NoteAdd,
+                        contentDescription = null
+                    )
+                },
+                text = {
+                    Text(
+                        if (isLoanTab) {
+                            if (s.isEn) "Add Loan" else "নতুন টাকা ধার"
+                        } else {
+                            if (s.isEn) "New Note" else "নতুন নোট"
+                        }
+                    )
+                },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = Color.White,
                 modifier = Modifier.testTag("add_note_fab")
@@ -504,7 +563,7 @@ fun BusinessNotesScreen(
                                     color = ext.mutedText
                                 )
                                 Text(
-                                    text = BengaliFormat.toBengaliDigits(notes.size),
+                                    text = BengaliFormat.toBengaliDigits(totalDisplayCount),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -513,26 +572,31 @@ fun BusinessNotesScreen(
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { selectedTagFilter = LoanNoteCodec.LOAN_TAG }
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                 Text(
-                                    text = if (s.isEn) "Lending / Due" else "টাকা ধার/বকেয়া",
+                                    text = if (s.isEn) "Total Money Lent" else "মোট টাকা ধার",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = BengaliFormat.toBengaliDigits(lendingCount),
+                                    text = BengaliFormat.formatTaka(totalLoanNet),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = ext.successBg.copy(alpha = 0.7f),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(0.95f)
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                 Text(
@@ -555,8 +619,13 @@ fun BusinessNotesScreen(
                         onValueChange = { searchQuery = it },
                         placeholder = {
                             Text(
-                                if (s.isEn) "Search lending, reminders or notes..."
-                                else "কাউকে টাকা ধার, বাজার বা রিমাইন্ডার খুঁজুন...",
+                                if (isLoanTab) {
+                                    if (s.isEn) "Search person name or loan note..."
+                                    else "নাম বা ধারের নোট খুঁজুন..."
+                                } else {
+                                    if (s.isEn) "Search lending, reminders or notes..."
+                                    else "কাউকে টাকা ধার, বাজার বা রিমাইন্ডার খুঁজুন..."
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -579,7 +648,7 @@ fun BusinessNotesScreen(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
                             FilterChip(
-                                selected = selectedTagFilter == "ALL",
+                                selected = isAllTab,
                                 onClick = { selectedTagFilter = "ALL" },
                                 label = { Text(if (s.isEn) "All" else "সব") }
                             )
@@ -590,14 +659,142 @@ fun BusinessNotesScreen(
                                 onClick = {
                                     selectedTagFilter = if (selectedTagFilter == tag) "ALL" else tag
                                 },
-                                label = { Text(tagDisplayLabel(tag)) }
+                                label = { Text(tagDisplayLabel(tag)) },
+                                modifier = Modifier.testTag("note_filter_chip_$tag")
                             )
                         }
                     }
                 }
             }
 
-            if (filteredNotes.isEmpty()) {
+            if (isLoanTab) {
+                if (filteredLoanParties.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        EmptyStateView(
+                            icon = Icons.Outlined.AccountBalanceWallet,
+                            title = if (loanParties.isEmpty()) {
+                                if (s.isEn) "No money lent records yet" else "কোনো টাকা ধারের হিসাব নেই"
+                            } else {
+                                if (s.isEn) "No matching name" else "এই নামে কোনো হিসাব পাওয়া যায়নি"
+                            },
+                            subtitle = if (s.isEn) {
+                                "Tap 'Add Loan' below to enter person name, date, amount and note"
+                            } else {
+                                "নিচের 'নতুন টাকা ধার' বাটনে ট্যাপ করে নাম, তারিখ, টাকার পরিমাণ ও নোট লিখুন"
+                            }
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 92.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        itemsIndexed(filteredLoanParties, key = { _, p -> p.partyKey }) { idx, party ->
+                            val cardNode: @Composable () -> Unit = {
+                                LoanPartySummaryCard(
+                                    party = party,
+                                    tagLabel = tagDisplayLabel(LoanNoteCodec.LOAN_TAG),
+                                    onOpenStatement = { onOpenLoanStatement(party.displayName) },
+                                    onTogglePin = {
+                                        val nextPinned = !party.isPinned
+                                        party.entries.forEach { item ->
+                                            onUpdateNote(
+                                                item.noteEntity.copy(isPinned = nextPinned),
+                                                true,
+                                                item.timestamp
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                            if (idx < 6) {
+                                SmoothReveal(index = idx) { cardNode() }
+                            } else {
+                                cardNode()
+                            }
+                        }
+                    }
+                }
+            } else if (isAllTab) {
+                if (allFeedItems.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        EmptyStateView(
+                            icon = Icons.Outlined.EditNote,
+                            title = if (notes.isEmpty()) {
+                                if (s.isEn) "No business notes yet" else "কোনো ব্যবসায়িক নোট নেই"
+                            } else {
+                                if (s.isEn) "No matching notes" else "এই ফিল্টারে কোনো নোট পাওয়া যায়নি"
+                            },
+                            subtitle = if (s.isEn) {
+                                "Record money lent, reminders, market lists or important notes"
+                            } else {
+                                "কাউকে টাকা ধার দেওয়া, বাজার তালিকা বা জরুরি রিমাইন্ডার লিখে রাখুন"
+                            }
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 92.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        itemsIndexed(allFeedItems, key = { _, item -> item.listKey }) { idx, item ->
+                            val cardNode: @Composable () -> Unit = {
+                                when (item) {
+                                    is BusinessAllFeedItem.LoanPartyItem -> {
+                                        LoanPartySummaryCard(
+                                            party = item.party,
+                                            tagLabel = tagDisplayLabel(LoanNoteCodec.LOAN_TAG),
+                                            onOpenStatement = { onOpenLoanStatement(item.party.displayName) },
+                                            onTogglePin = {
+                                                val nextPinned = !item.party.isPinned
+                                                item.party.entries.forEach { entry ->
+                                                    onUpdateNote(
+                                                        entry.noteEntity.copy(isPinned = nextPinned),
+                                                        true,
+                                                        entry.timestamp
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    }
+                                    is BusinessAllFeedItem.RegularNoteItem -> {
+                                        val (badgeBg, badgeFg) = tagColors(item.note.tag)
+                                        RegularBusinessNoteCard(
+                                            note = item.note,
+                                            tagLabel = tagDisplayLabel(item.note.tag),
+                                            badgeBg = badgeBg,
+                                            badgeFg = badgeFg,
+                                            onEdit = {
+                                                editingNote = item.note
+                                                showEditorDialog = true
+                                            },
+                                            onTogglePin = {
+                                                onUpdateNote(
+                                                    item.note.copy(isPinned = !item.note.isPinned),
+                                                    true,
+                                                    item.note.updatedAt
+                                                )
+                                            },
+                                            onDelete = { noteToDelete = item.note }
+                                        )
+                                    }
+                                }
+                            }
+                            if (idx < 6) {
+                                SmoothReveal(index = idx) { cardNode() }
+                            } else {
+                                cardNode()
+                            }
+                        }
+                    }
+                }
+            } else if (filteredNonLoanNotes.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     EmptyStateView(
                         icon = Icons.Outlined.EditNote,
@@ -621,156 +818,23 @@ fun BusinessNotesScreen(
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 92.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    itemsIndexed(filteredNotes, key = { _, n -> n.id }) { idx, note ->
+                    itemsIndexed(filteredNonLoanNotes, key = { _, n -> n.id }) { idx, note ->
                         val (badgeBg, badgeFg) = tagColors(note.tag)
                         val cardNode: @Composable () -> Unit = {
-                            Surface(
-                                shape = MaterialTheme.shapes.medium,
-                                color = if (note.isPinned) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface
+                            RegularBusinessNoteCard(
+                                note = note,
+                                tagLabel = tagDisplayLabel(note.tag),
+                                badgeBg = badgeBg,
+                                badgeFg = badgeFg,
+                                onEdit = {
+                                    editingNote = note
+                                    showEditorDialog = true
                                 },
-                                border = BorderStroke(
-                                    width = if (note.isPinned) 1.5.dp else 1.dp,
-                                    color = if (note.isPinned) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                    } else {
-                                        ext.cardBorder
-                                    }
-                                ),
-                                tonalElevation = if (note.isPinned) 2.dp else 1.dp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(MaterialTheme.shapes.medium)
-                                    .clickable {
-                                        editingNote = note
-                                        showEditorDialog = true
-                                    }
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = badgeBg
-                                            ) {
-                                                Text(
-                                                    text = tagDisplayLabel(note.tag),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = badgeFg,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                                )
-                                            }
-                                            if (note.isPinned) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Filled.PushPin,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.size(12.dp)
-                                                        )
-                                                        Text(
-                                                            text = if (s.isEn) "Pinned" else "পিন",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.primary,
-                                                            fontWeight = FontWeight.SemiBold
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            IconButton(
-                                                onClick = {
-                                                    onUpdateNote(note.copy(isPinned = !note.isPinned), true)
-                                                },
-                                                modifier = Modifier.size(36.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (note.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                                                    contentDescription = if (s.isEn) "Toggle Pin" else "পিন পরিবর্তন",
-                                                    tint = if (note.isPinned) MaterialTheme.colorScheme.primary else ext.mutedText,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                            IconButton(
-                                                onClick = { noteToDelete = note },
-                                                modifier = Modifier.size(36.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Outlined.DeleteOutline,
-                                                    contentDescription = s.delete,
-                                                    tint = ext.danger,
-                                                    modifier = Modifier.size(19.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Text(
-                                        text = note.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-
-                                    Text(
-                                        text = note.content,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
-                                    )
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.Schedule,
-                                                contentDescription = null,
-                                                tint = ext.mutedText,
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                            Text(
-                                                text = BengaliFormat.formatDateTime(note.updatedAt),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = ext.mutedText
-                                            )
-                                        }
-                                        Text(
-                                            text = if (s.isEn) "Tap to edit" else "এডিট করতে ট্যাপ করুন",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                            }
+                                onTogglePin = {
+                                    onUpdateNote(note.copy(isPinned = !note.isPinned), true, note.updatedAt)
+                                },
+                                onDelete = { noteToDelete = note }
+                            )
                         }
                         if (idx < 6) {
                             SmoothReveal(index = idx) { cardNode() }
@@ -783,12 +847,38 @@ fun BusinessNotesScreen(
         }
     }
 
+    if (showLoanEntryDialog) {
+        LoanEntryEditorDialog(
+            initialPartyName = "",
+            allowPartyNameEdit = true,
+            existingSuggestions = loanParties.map { it.displayName },
+            existingEntry = null,
+            onDismiss = { showLoanEntryDialog = false },
+            onSave = { partyName, txType, amount, noteText, timestamp, isPinned ->
+                val encodedContent = LoanNoteCodec.encode(
+                    type = txType,
+                    amount = amount,
+                    noteText = noteText,
+                    isEnglish = s.isEn
+                )
+                onAddNote(
+                    partyName,
+                    encodedContent,
+                    LoanNoteCodec.LOAN_TAG,
+                    isPinned,
+                    timestamp
+                )
+                showLoanEntryDialog = false
+            }
+        )
+    }
+
     if (showEditorDialog) {
         val currentEdit = editingNote
         var title by remember(currentEdit) { mutableStateOf(currentEdit?.title.orEmpty()) }
         var content by remember(currentEdit) { mutableStateOf(currentEdit?.content.orEmpty()) }
         var amountHelper by remember(currentEdit) { mutableStateOf("") }
-        var tag by remember(currentEdit) { mutableStateOf(currentEdit?.tag ?: "টাকা ধার") }
+        var tag by remember(currentEdit) { mutableStateOf(currentEdit?.tag ?: "সাধারণ") }
         var pinned by remember(currentEdit) { mutableStateOf(currentEdit?.isPinned ?: false) }
 
         AlertDialog(
@@ -808,7 +898,14 @@ fun BusinessNotesScreen(
                         items(availableTags) { t ->
                             FilterChip(
                                 selected = tag == t,
-                                onClick = { tag = t },
+                                onClick = {
+                                    if (currentEdit == null && t == LoanNoteCodec.LOAN_TAG) {
+                                        showEditorDialog = false
+                                        showLoanEntryDialog = true
+                                    } else {
+                                        tag = t
+                                    }
+                                },
                                 label = { Text(tagDisplayLabel(t)) }
                             )
                         }
@@ -882,10 +979,11 @@ fun BusinessNotesScreen(
                                         tag = tag,
                                         isPinned = pinned
                                     ),
-                                    false
+                                    false,
+                                    null
                                 )
                             } else {
-                                onAddNote(title.trim(), finalContent, tag, pinned)
+                                onAddNote(title.trim(), finalContent, tag, pinned, System.currentTimeMillis())
                             }
                             showEditorDialog = false
                         }
@@ -923,6 +1021,378 @@ fun BusinessNotesScreen(
                 TextButton(onClick = { noteToDelete = null }) { Text(s.cancel) }
             }
         )
+    }
+}
+
+private sealed interface BusinessAllFeedItem {
+    val sortPinned: Boolean
+    val sortTimestamp: Long
+    val listKey: String
+
+    data class LoanPartyItem(val party: LoanPartySummary) : BusinessAllFeedItem {
+        override val sortPinned: Boolean get() = party.isPinned
+        override val sortTimestamp: Long get() = party.latestTimestamp
+        override val listKey: String get() = "loan_${party.partyKey}"
+    }
+
+    data class RegularNoteItem(val note: BusinessNoteEntity) : BusinessAllFeedItem {
+        override val sortPinned: Boolean get() = note.isPinned
+        override val sortTimestamp: Long get() = note.updatedAt
+        override val listKey: String get() = "note_${note.id}"
+    }
+}
+
+@Composable
+private fun LoanPartySummaryCard(
+    party: LoanPartySummary,
+    tagLabel: String,
+    onOpenStatement: () -> Unit,
+    onTogglePin: () -> Unit
+) {
+    val ext = LocalDragonColors.current
+    val s = LocalAppStrings.current
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = if (party.isPinned) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = if (party.isPinned) 1.5.dp else 1.dp,
+            color = if (party.isPinned) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            } else {
+                ext.cardBorder
+            }
+        ),
+        tonalElevation = if (party.isPinned) 2.dp else 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .clickable { onOpenStatement() }
+            .testTag("loan_party_card_${party.partyKey}")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = tagLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    if (party.isPinned) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.PushPin,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = if (s.isEn) "Pinned" else "পিন",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onTogglePin,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = if (party.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                            contentDescription = if (s.isEn) "Toggle Pin" else "পিন পরিবর্তন",
+                            tint = if (party.isPinned) MaterialTheme.colorScheme.primary else ext.mutedText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Filled.ChevronRight,
+                        contentDescription = if (s.isEn) "View Statement" else "স্টেটমেন্ট দেখুন",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            Text(
+                text = party.displayName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (party.netBalance > 0.005) {
+                    ext.dangerBg.copy(alpha = 0.72f)
+                } else {
+                    ext.successBg.copy(alpha = 0.72f)
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (party.totalReturned > 0.005) {
+                                if (s.isEn) "Net Receivable" else "মোট পাওনা (বাকি)"
+                            } else {
+                                if (s.isEn) "Total Money Lent" else "মোট ধার দিয়েছি"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (party.netBalance > 0.005) ext.danger else ext.success
+                        )
+                        Text(
+                            text = BengaliFormat.formatTaka(party.netBalance),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (party.netBalance > 0.005) ext.danger else ext.success
+                        )
+                    }
+                    if (party.totalReturned > 0.005) {
+                        Text(
+                            text = if (s.isEn) {
+                                "Lent: ${BengaliFormat.formatTaka(party.totalGiven)} • Returned: ${BengaliFormat.formatTaka(party.totalReturned)}"
+                            } else {
+                                "ধার দিয়েছি: ${BengaliFormat.formatTaka(party.totalGiven)} • ফেরত: ${BengaliFormat.formatTaka(party.totalReturned)}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.mutedText
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.Schedule,
+                        contentDescription = null,
+                        tint = ext.mutedText,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = if (s.isEn) {
+                            "${party.entryCount} entries • ${BengaliFormat.formatCompactDate(party.latestTimestamp)}"
+                        } else {
+                            "${BengaliFormat.toBengaliDigits(party.entryCount)}টি এন্ট্রি • ${BengaliFormat.formatCompactDate(party.latestTimestamp)}"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.mutedText
+                    )
+                }
+                Text(
+                    text = if (s.isEn) "Statement →" else "স্টেটমেন্ট দেখুন →",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RegularBusinessNoteCard(
+    note: BusinessNoteEntity,
+    tagLabel: String,
+    badgeBg: Color,
+    badgeFg: Color,
+    onEdit: () -> Unit,
+    onTogglePin: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val ext = LocalDragonColors.current
+    val s = LocalAppStrings.current
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = if (note.isPinned) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = if (note.isPinned) 1.5.dp else 1.dp,
+            color = if (note.isPinned) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            } else {
+                ext.cardBorder
+            }
+        ),
+        tonalElevation = if (note.isPinned) 2.dp else 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .clickable { onEdit() }
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = badgeBg
+                    ) {
+                        Text(
+                            text = tagLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeFg,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    if (note.isPinned) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.PushPin,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = if (s.isEn) "Pinned" else "পিন",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onTogglePin,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = if (note.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                            contentDescription = if (s.isEn) "Toggle Pin" else "পিন পরিবর্তন",
+                            tint = if (note.isPinned) MaterialTheme.colorScheme.primary else ext.mutedText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            Icons.Outlined.DeleteOutline,
+                            contentDescription = s.delete,
+                            tint = ext.danger,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = note.title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Text(
+                text = note.content,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.Schedule,
+                        contentDescription = null,
+                        tint = ext.mutedText,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = BengaliFormat.formatDateTime(note.updatedAt),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.mutedText
+                    )
+                }
+                Text(
+                    text = if (s.isEn) "Tap to edit" else "এডিট করতে ট্যাপ করুন",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
     }
 }
 

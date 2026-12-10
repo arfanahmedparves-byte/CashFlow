@@ -655,15 +655,45 @@ private fun MainAppShell(
                         BusinessNotesScreen(
                             notes = notes,
                             onBack = { navController.popBackStack() },
-                            onAddNote = { title, content, tag, isPinned ->
-                                vm.addNote(title, content, tag, isPinned)
+                            onAddNote = { title, content, tag, isPinned, timestamp ->
+                                vm.addNote(title, content, tag, isPinned, timestamp)
                             },
-                            onUpdateNote = { updated, silent ->
-                                vm.updateNote(updated, silent)
+                            onUpdateNote = { updated, silent, customUpdatedAt ->
+                                vm.updateNote(updated, silent, customUpdatedAt)
                             },
                             onDeleteNote = { id ->
                                 vm.deleteNote(id)
+                            },
+                            onOpenLoanStatement = { partyName ->
+                                navController.navigate(Routes.loanStatement(partyName))
                             }
+                        )
+                    }
+
+                    composable(
+                        route = Routes.LOAN_STATEMENT,
+                        arguments = listOf(
+                            navArgument("partyEncoded") { type = NavType.StringType }
+                        )
+                    ) { backStack ->
+                        val notes by vm.notes.collectAsStateWithLifecycle()
+                        val encoded = backStack.arguments?.getString("partyEncoded").orEmpty()
+                        val partyName = Routes.decodeLoanParty(encoded)
+                        LoanStatementScreen(
+                            initialPartyName = partyName,
+                            notes = notes,
+                            settings = settings,
+                            onBack = { navController.popBackStack() },
+                            onAddLoanNote = { title, content, tag, isPinned, timestamp ->
+                                vm.addNote(title, content, tag, isPinned, timestamp)
+                            },
+                            onUpdateLoanNote = { updated, silent, customUpdatedAt ->
+                                vm.updateNote(updated, silent, customUpdatedAt)
+                            },
+                            onDeleteLoanNote = { id ->
+                                vm.deleteNote(id)
+                            },
+                            onShowMessage = { vm.showToastMessage(it) }
                         )
                     }
 

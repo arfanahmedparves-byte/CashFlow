@@ -26,6 +26,7 @@ object Routes {
     const val THEME_SETTINGS = "theme_settings"
     const val CALCULATOR = "calculator"
     const val BUSINESS_NOTES = "business_notes"
+    const val LOAN_STATEMENT = "loan_statement/{partyEncoded}"
 
     fun customerQuickEntry(customerId: Long) = "customer_quick/$customerId"
     fun customerLedger(customerId: Long) = "customer_ledger/$customerId"
@@ -33,4 +34,25 @@ object Routes {
     fun productDetail(productId: Long) = "product_detail/$productId"
     fun staffAdvanceDetail(staffId: Long, year: Int = -1, month: Int = -1) = "staff_advance/$staffId?year=$year&month=$month"
     fun printer(saleId: Long = -1L) = "printer?saleId=$saleId"
+    fun loanStatement(partyName: String): String {
+        val encoded = android.util.Base64.encodeToString(
+            partyName.trim().toByteArray(Charsets.UTF_8),
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+        )
+        return "loan_statement/$encoded"
+    }
+
+    fun decodeLoanParty(encoded: String): String {
+        return try {
+            String(
+                android.util.Base64.decode(
+                    encoded,
+                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+                ),
+                Charsets.UTF_8
+            )
+        } catch (_: Exception) {
+            encoded
+        }
+    }
 }

@@ -24,12 +24,32 @@ object PrintHelper {
     fun buildTagadaMessage(
         shopName: String,
         customerName: String,
-        dueAmount: Double
+        dueAmount: Double,
+        lastPaymentDateMillis: Long? = null,
+        lastPaymentAmount: Double = 0.0
     ): String {
         val formattedDue = BengaliFormat.formatTaka(dueAmount)
-        return "আসসালামু আলাইকুম $customerName,\n" +
-            "$shopName-এ আপনার মোট বকেয়া রয়েছে $formattedDue।\n" +
-            "অনুগ্রহ করে সুবিধামতো সময়ে বকেয়া পরিশোধ করার জন্য অনুরোধ করা হলো। ধন্যবাদ।"
+        val sb = StringBuilder()
+        sb.appendLine("আসসালামু আলাইকুম $customerName,")
+        if (lastPaymentDateMillis != null && lastPaymentAmount > 0.005) {
+            val lastDateStr = BengaliFormat.formatDate(lastPaymentDateMillis)
+            val lastAmtStr = BengaliFormat.formatTaka(lastPaymentAmount)
+            sb.appendLine("সর্বশেষ $lastDateStr তারিখে আপনি $lastAmtStr পরিশোধ করেছেন।")
+            if (dueAmount > 0.005) {
+                sb.appendLine("এরপর $shopName-এ আপনার মোট বকেয়া রয়েছে $formattedDue।")
+                sb.append("অনুগ্রহ করে সুবিধামতো সময়ে বকেয়া পরিশোধ করার জন্য অনুরোধ করা হলো। ধন্যবাদ।")
+            } else {
+                sb.append("এরপর $shopName-এ আপনার কোনো বকেয়া নেই। ধন্যবাদ।")
+            }
+        } else {
+            if (dueAmount > 0.005) {
+                sb.appendLine("$shopName-এ আপনার মোট বকেয়া রয়েছে $formattedDue।")
+                sb.append("অনুগ্রহ করে সুবিধামতো সময়ে বকেয়া পরিশোধ করার জন্য অনুরোধ করা হলো। ধন্যবাদ।")
+            } else {
+                sb.append("$shopName-এ আপনার কোনো বকেয়া নেই। ধন্যবাদ।")
+            }
+        }
+        return sb.toString().trim()
     }
 
     fun buildLedgerEntryMessage(
@@ -1154,6 +1174,230 @@ object PrintHelper {
                 y,
                 boldPaint
             )
+
+            pdf.finishPage(page)
+            context.contentResolver.openOutputStream(outputUri)?.use { out ->
+                pdf.writeTo(out)
+            }
+            pdf.close()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    data class LoanPdfRow(
+        val timestamp: Long,
+        val isReturned: Boolean,
+        val amount: Double,
+        val note: String,
+        val runningBalance: Double
+    )
+
+    fun buildLoanStatementShareText(
+        shopName: String,
+        shopPhone: String,
+        partyName: String,
+        rows: List<LoanPdfRow>,
+        totalGiven: Double,
+        totalReturned: Double,
+        netBalance: Double,
+        isEnglish: Boolean = false
+    ): String = buildString {
+        appendLine("📒 ${if (isEnglish) "Money Lent Statement" else "টাকা ধারের বিবরণ"} — $partyName")
+        appendLine(shopName)
+        if (shopPhone.isNotBlank()) appendLine("${if (isEnglish) "Phone" else "ফোন"}: ${BengaliFormat.toEnglishDigits(shopPhone)}")
+        appendLine("-----------------------------")
+        rows.sortedByDescending { it.timestamp }.forEach { r ->
+            val kind = if (r.isReturned) {
+                if (isEnglish) "Returned" else "ফেরত পেলাম"
+            } else {
+                if (isEnglish) "Lent" else "ধার দিলাম"
+            }
+            val sign = if (r.isReturned) "-" else "+"
+            val notePart = if (r.note.isNotBlank()) " (${r.note})" else ""
+            appendLine("${BengaliFormat.formatCompactDate(r.timestamp)} • $kind: $sign${BengaliFormat.formatTaka(r.amount)}$notePart")
+        }
+        appendLine("-----------------------------")
+        appendLine("${if (isEnglish) "Total Lent" else "মোট ধার দিয়েছি"}: ${BengaliFormat.formatTaka(totalGiven)}")
+        if (totalReturned > 0.005) {
+            appendLine("${if (isEnglish) "Total Returned" else "মোট ফেরত পেয়েছি"}: ${BengaliFormat.formatTaka(totalReturned)}")
+        }
+        appendLine("${if (isEnglish) "Net Balance" else "মোট পাওনা"}: ${BengaliFormat.formatTaka(netBalance)}")
+    }
+
+    fun writeLoanStatementPdf(
+        context: Context,
+        outputUri: Uri,
+        shopName: String,
+        shopPhone: String,
+        shopAddress: String,
+        partyName: String,
+        rows: List<LoanPdfRow>,
+        totalGiven: Double,
+        totalReturned: Double,
+        netBalance: Double,
+        isEnglish: Boolean = false
+    ): Boolean {
+        return try {
+            val baseTypeface = ResourcesCompat.getFont(context, R.font.hind_siliguri) ?: Typeface.DEFAULT
+            val pdf = PdfDocument()
+            val pageWidth = 595
+            val pageHeight = 842
+            val margin = 32f
+
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.create(baseTypeface, Typeface.BOLD)
+                textSize = 18f
+                color = Color.parseColor("#A93750")
+            }
+            val boldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.create(baseTypeface, Typeface.BOLD)
+                textSize = 11.5f
+                color = Color.parseColor("#2D141C")
+            }
+            val mutedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = baseTypeface
+                textSize = 9.5f
+                color = Color.parseColor("#70505A")
+            }
+            val greenLeftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = baseTypeface
+                textSize = 9.5f
+                color = Color.parseColor("#1E8E5A")
+            }
+            val redPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.create(baseTypeface, Typeface.BOLD)
+                textSize = 10.5f
+                color = Color.parseColor("#C44D66")
+                textAlign = Paint.Align.RIGHT
+            }
+            val greenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.create(baseTypeface, Typeface.BOLD)
+                textSize = 10.5f
+                color = Color.parseColor("#1E8E5A")
+                textAlign = Paint.Align.RIGHT
+            }
+            val rightBoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.create(baseTypeface, Typeface.BOLD)
+                textSize = 10.5f
+                color = Color.parseColor("#2D141C")
+                textAlign = Paint.Align.RIGHT
+            }
+            val linePaint = Paint().apply {
+                color = Color.parseColor("#EFD4DB")
+                strokeWidth = 1f
+            }
+            val roseBgPaint = Paint().apply { color = Color.parseColor("#FFF6F8") }
+            val debitBgPaint = Paint().apply { color = Color.parseColor("#FDECEF") }
+            val creditBgPaint = Paint().apply { color = Color.parseColor("#EBF8F0") }
+
+            var pageNumber = 1
+            var page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+            var canvas = page.canvas
+            var y = 40f
+
+            val col1End = margin + 235f
+            val col2End = col1End + 95f
+            val col3End = col2End + 95f
+            val col4End = pageWidth - margin
+
+            fun drawHeader() {
+                canvas.drawText(shopName, margin, y, titlePaint)
+                y += 16f
+                val sub = listOf(shopAddress.trim(), BengaliFormat.toEnglishDigits(shopPhone.trim()))
+                    .filter { it.isNotBlank() }
+                    .joinToString(" | ")
+                if (sub.isNotBlank()) {
+                    canvas.drawText(sub, margin, y, mutedPaint)
+                    y += 14f
+                }
+                canvas.drawLine(margin, y, col4End, y, linePaint)
+                y += 18f
+
+                canvas.drawRect(margin, y - 12f, col4End, y + 36f, roseBgPaint)
+                canvas.drawText(partyName, margin + 8f, y + 6f, boldPaint)
+                canvas.drawText(
+                    if (isEnglish) "Money Lent Statement (${rows.size} entries)"
+                    else "টাকা ধারের স্টেটমেন্ট (${BengaliFormat.toBengaliDigits(rows.size)}টি এন্ট্রি)",
+                    margin + 8f,
+                    y + 23f,
+                    mutedPaint
+                )
+                val balLabel = when {
+                    netBalance > 0.005 -> "${if (isEnglish) "Net Lent" else "মোট পাওনা"}: ${BengaliFormat.formatTaka(netBalance)}"
+                    netBalance < -0.005 -> "${if (isEnglish) "Extra Returned" else "অতিরিক্ত ফেরত"}: ${BengaliFormat.formatTaka(-netBalance)}"
+                    else -> if (isEnglish) "Settled: ৳ 0" else "পরিশোধিত: ৳ ০"
+                }
+                canvas.drawText(
+                    balLabel,
+                    col4End - 8f,
+                    y + 13f,
+                    if (netBalance > 0.005) redPaint else greenPaint
+                )
+                y += 50f
+
+                canvas.drawLine(margin, y, col4End, y, linePaint)
+                y += 16f
+                canvas.drawText(if (isEnglish) "Date & Note" else "তারিখ ও নোট", margin + 4f, y, boldPaint)
+                canvas.drawText(if (isEnglish) "Lent" else "ধার দিলাম", col2End - 6f, y, redPaint)
+                canvas.drawText(if (isEnglish) "Returned" else "ফেরত পেলাম", col3End - 6f, y, greenPaint)
+                canvas.drawText(if (isEnglish) "Balance" else "ব্যালেন্স", col4End - 6f, y, rightBoldPaint)
+                y += 8f
+                canvas.drawLine(margin, y, col4End, y, linePaint)
+            }
+
+            drawHeader()
+
+            val ordered = rows.sortedByDescending { it.timestamp }
+            for (r in ordered) {
+                if (y > pageHeight - 72f) {
+                    pdf.finishPage(page)
+                    pageNumber++
+                    page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+                    canvas = page.canvas
+                    y = 40f
+                    drawHeader()
+                }
+                val rowTop = y
+                val rowHeight = 42f
+                canvas.drawRect(col1End, rowTop, col2End, rowTop + rowHeight, debitBgPaint)
+                canvas.drawRect(col2End, rowTop, col3End, rowTop + rowHeight, creditBgPaint)
+
+                canvas.drawText(BengaliFormat.formatCompactDateTime(r.timestamp), margin + 4f, rowTop + 13f, greenLeftPaint)
+                val typeLabel = if (r.isReturned) {
+                    if (isEnglish) "Returned" else "ফেরত পেলাম"
+                } else {
+                    if (isEnglish) "Money Lent" else "ধার দিলাম"
+                }
+                canvas.drawText(typeLabel, margin + 4f, rowTop + 26f, boldPaint)
+                val shortNote = if (r.note.length > 34) r.note.take(33) + "…" else r.note
+                if (shortNote.isNotBlank()) {
+                    canvas.drawText(shortNote, margin + 4f, rowTop + 37f, mutedPaint)
+                }
+
+                if (!r.isReturned && r.amount > 0.005) {
+                    canvas.drawText(BengaliFormat.formatNumber(r.amount), col2End - 6f, rowTop + 25f, redPaint)
+                }
+                if (r.isReturned && r.amount > 0.005) {
+                    canvas.drawText(BengaliFormat.formatNumber(r.amount), col3End - 6f, rowTop + 25f, greenPaint)
+                }
+                canvas.drawText(
+                    BengaliFormat.formatTaka(r.runningBalance),
+                    col4End - 6f,
+                    rowTop + 25f,
+                    if (r.runningBalance > 0.005) redPaint else greenPaint
+                )
+
+                y += rowHeight
+                canvas.drawLine(margin, y, col4End, y, linePaint)
+            }
+
+            y += 18f
+            canvas.drawText(if (isEnglish) "Total" else "মোট", margin + 4f, y, boldPaint)
+            canvas.drawText(BengaliFormat.formatNumber(totalGiven), col2End - 6f, y, redPaint)
+            canvas.drawText(BengaliFormat.formatNumber(totalReturned), col3End - 6f, y, greenPaint)
+            canvas.drawText(BengaliFormat.formatTaka(netBalance), col4End - 6f, y, rightBoldPaint)
 
             pdf.finishPage(page)
             context.contentResolver.openOutputStream(outputUri)?.use { out ->

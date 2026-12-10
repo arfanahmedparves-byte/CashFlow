@@ -674,21 +674,31 @@ class DragonViewModel(
         }
     }
 
-    fun addNote(title: String, content: String, tag: String, isPinned: Boolean = false) {
+    fun addNote(
+        title: String,
+        content: String,
+        tag: String,
+        isPinned: Boolean = false,
+        timestamp: Long = System.currentTimeMillis()
+    ) {
         viewModelScope.launch {
-            repository.addNote(title, content, tag, isPinned)
+            repository.addNote(title, content, tag, isPinned, timestamp)
             _snackbarEvents.tryEmit(
-                if (BengaliFormat.isEnglish) "Note saved" else "নোট সংরক্ষিত হয়েছে"
+                if (BengaliFormat.isEnglish) "Saved" else "তথ্য সংরক্ষিত হয়েছে"
             )
         }
     }
 
-    fun updateNote(note: BusinessNoteEntity, silent: Boolean = false) {
+    fun updateNote(
+        note: BusinessNoteEntity,
+        silent: Boolean = false,
+        customUpdatedAt: Long? = null
+    ) {
         viewModelScope.launch {
-            repository.updateNote(note)
+            repository.updateNote(note, customUpdatedAt)
             if (!silent) {
                 _snackbarEvents.tryEmit(
-                    if (BengaliFormat.isEnglish) "Note updated" else "নোট আপডেট হয়েছে"
+                    if (BengaliFormat.isEnglish) "Updated" else "তথ্য আপডেট হয়েছে"
                 )
             }
         }
@@ -698,7 +708,7 @@ class DragonViewModel(
         viewModelScope.launch {
             repository.deleteNote(id)
             _snackbarEvents.tryEmit(
-                if (BengaliFormat.isEnglish) "Note deleted" else "নোট মুছে ফেলা হয়েছে"
+                if (BengaliFormat.isEnglish) "Deleted" else "মুছে ফেলা হয়েছে"
             )
         }
     }

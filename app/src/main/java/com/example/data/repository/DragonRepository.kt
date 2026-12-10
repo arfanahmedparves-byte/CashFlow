@@ -1799,7 +1799,13 @@ class DragonRepository(
         saved
     }
 
-    suspend fun addNote(title: String, content: String, tag: String, isPinned: Boolean = false) = withContext(Dispatchers.IO) {
+    suspend fun addNote(
+        title: String,
+        content: String,
+        tag: String,
+        isPinned: Boolean = false,
+        timestamp: Long = System.currentTimeMillis()
+    ) = withContext(Dispatchers.IO) {
         val noteId = UniqueIdGenerator.nextId()
         val note = BusinessNoteEntity(
             id = noteId,
@@ -1807,7 +1813,7 @@ class DragonRepository(
             content = content.trim(),
             tag = tag.ifBlank { "সাধারণ" },
             isPinned = isPinned,
-            updatedAt = System.currentTimeMillis()
+            updatedAt = timestamp.coerceAtLeast(0L)
         )
         markLocalPending(CloudCollections.NOTES, noteId)
         noteDao.insertNote(note)
@@ -1816,12 +1822,12 @@ class DragonRepository(
         }
     }
 
-    suspend fun updateNote(note: BusinessNoteEntity) = withContext(Dispatchers.IO) {
+    suspend fun updateNote(note: BusinessNoteEntity, customUpdatedAt: Long? = null) = withContext(Dispatchers.IO) {
         val updated = note.copy(
             title = note.title.trim(),
             content = note.content.trim(),
             tag = note.tag.ifBlank { "সাধারণ" },
-            updatedAt = System.currentTimeMillis()
+            updatedAt = (customUpdatedAt ?: System.currentTimeMillis()).coerceAtLeast(0L)
         )
         markLocalPending(CloudCollections.NOTES, updated.id)
         noteDao.insertNote(updated)
