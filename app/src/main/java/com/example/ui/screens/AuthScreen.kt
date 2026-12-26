@@ -201,7 +201,7 @@ fun AuthScreen(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Image(
-                                    painter = painterResource(id = R.drawable.app_icon_logo),
+                                    painter = painterResource(id = R.drawable.app_icon_fg),
                                     contentDescription = "CashFlow লোগো",
                                     modifier = Modifier
                                         .size(78.dp)

@@ -59,13 +59,24 @@ service cloud.firestore {
              (!('themeAccentHex' in data) || isHexColor(data.themeAccentHex)) &&
              (!('themeBgHex' in data) || isHexColor(data.themeBgHex)) &&
              (!('themePhotoOpacity' in data) || (isNumber(data.themePhotoOpacity) && data.themePhotoOpacity >= 0.05 && data.themePhotoOpacity <= 0.90)) &&
-             (!('themePhotoTarget' in data) || (data.themePhotoTarget is string && data.themePhotoTarget in ['BOTH', 'BACKGROUND', 'HEADER']));
+              (!('themePhotoTarget' in data) || (data.themePhotoTarget is string && data.themePhotoTarget in ['BOTH', 'BACKGROUND', 'HEADER'])) &&
+              (!('themePhotoData' in data) || (data.themePhotoData is string && data.themePhotoData.size() <= 150000)) &&
+              (!('appLanguage' in data) || (data.appLanguage is string && data.appLanguage in ['bn', 'en'])) &&
+              (!('appLockEnabled' in data) || data.appLockEnabled is bool) &&
+              (!('appLockPinHash' in data) || (data.appLockPinHash is string && data.appLockPinHash.size() <= 128)) &&
+              (!('appLockBiometricEnabled' in data) || data.appLockBiometricEnabled is bool) &&
+              (!('reminderNotificationsEnabled' in data) || data.reminderNotificationsEnabled is bool) &&
+              (!('pinnedProductIds' in data) || (data.pinnedProductIds is string && data.pinnedProductIds.size() <= 1000)) &&
+              (!('customModuleOrder' in data) || (data.customModuleOrder is string && data.customModuleOrder.size() <= 1000));
     }
 
     function isValidCustomer(data) {
       return data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
              data.phone is string && data.phone.size() <= 40 &&
              data.address is string && data.address.size() <= 250 &&
+             (!('marketArea' in data) || (data.marketArea is string && data.marketArea.size() <= 120)) &&
+             (!('locationUrl' in data) || (data.locationUrl is string && data.locationUrl.size() <= 500)) &&
+             (!('creditLimit' in data) || isNonNegNumber(data.creditLimit)) &&
              isNumber(data.openingBalance) &&
              isNumber(data.currentBalance) &&
              (!('promisedPayDateMillis' in data) || data.promisedPayDateMillis == null || (data.promisedPayDateMillis is int && data.promisedPayDateMillis >= 0)) &&
@@ -80,6 +91,7 @@ service cloud.firestore {
              isNumber(data.balanceAfter) &&
              data.description is string && data.description.size() <= 500 &&
              data.paymentMethod is string && data.paymentMethod.size() <= 60 &&
+             (!('photoData' in data) || (data.photoData is string && data.photoData.size() <= 150000)) &&
              data.txTimestamp is int && data.txTimestamp >= 0;
     }
 
@@ -111,6 +123,8 @@ service cloud.firestore {
              data.stockUnit is string && data.stockUnit.size() >= 1 && data.stockUnit.size() <= 40 &&
              isNonNegNumber(data.purchasePrice) &&
              isNonNegNumber(data.sellingPrice) &&
+             (!('wholesalePrice' in data) || isNonNegNumber(data.wholesalePrice)) &&
+             (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 120)) &&
              isNonNegNumber(data.stock) &&
              data.details is string && data.details.size() <= 1000 &&
              (!('photoData' in data) || (data.photoData is string && data.photoData.size() <= 150000)) &&
@@ -212,6 +226,106 @@ service cloud.firestore {
              data.txTimestamp is int && data.txTimestamp >= 0;
     }
 
+    function isValidMarketSchedule(data) {
+      return data.areaName is string && data.areaName.size() >= 1 && data.areaName.size() <= 120 &&
+             data.subLocation is string && data.subLocation.size() <= 200 &&
+             data.offDays is string && data.offDays.size() <= 60 &&
+             data.haatDays is string && data.haatDays.size() <= 60 &&
+             data.haatTimeOrNote is string && data.haatTimeOrNote.size() <= 400 &&
+             data.localUpdatedAt is int && data.localUpdatedAt >= 0;
+    }
+
+    function isValidCashClosing(data) {
+      return data.dateKey is string && data.dateKey.size() >= 1 && data.dateKey.size() <= 30 &&
+             isNumber(data.openingCash) &&
+             isNumber(data.cashSales) &&
+             isNumber(data.collections) &&
+             isNumber(data.expensesAndPurchases) &&
+             isNumber(data.expectedCash) &&
+             isNumber(data.countedCash) &&
+             isNumber(data.difference) &&
+             data.note is string && data.note.size() <= 500 &&
+             data.txTimestamp is int && data.txTimestamp >= 0;
+    }
+
+    function isValidStockAdjustment(data) {
+      return data.kind is string && data.kind in ['SALE_RETURN', 'PURCHASE_RETURN', 'DAMAGE'] &&
+             data.productId is int && data.productId >= 0 &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 150 &&
+             (!('partyId' in data) || data.partyId == null || (data.partyId is int && data.partyId >= 0)) &&
+             data.partyName is string && data.partyName.size() <= 120 &&
+             isNonNegNumber(data.quantity) &&
+             isNonNegNumber(data.unitPrice) &&
+             isNonNegNumber(data.totalAmount) &&
+             data.reason is string && data.reason.size() <= 400 &&
+             data.txTimestamp is int && data.txTimestamp >= 0;
+    }
+
+    function isValidWarehouseStock(data) {
+      return data.warehouseName is string && data.warehouseName.size() >= 1 && data.warehouseName.size() <= 120 &&
+             data.productId is int && data.productId >= 0 &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 150 &&
+             isNonNegNumber(data.quantity) &&
+             data.localUpdatedAt is int && data.localUpdatedAt >= 0;
+    }
+
+    function isValidStockTransfer(data) {
+      return data.productId is int && data.productId >= 0 &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 150 &&
+             data.fromWarehouse is string && data.fromWarehouse.size() <= 120 &&
+             data.toWarehouse is string && data.toWarehouse.size() <= 120 &&
+             isNonNegNumber(data.quantity) &&
+             data.note is string && data.note.size() <= 400 &&
+             data.txTimestamp is int && data.txTimestamp >= 0;
+    }
+
+    function isValidPaymentBreakdown(data) {
+      return data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 120 &&
+             data.direction is string && data.direction in ['IN', 'OUT'] &&
+             isNonNegNumber(data.cashAmount) &&
+             isNonNegNumber(data.bkashAmount) &&
+             isNonNegNumber(data.nagadAmount) &&
+             isNonNegNumber(data.bankAmount) &&
+             isNonNegNumber(data.totalAmount) &&
+             data.referenceNote is string && data.referenceNote.size() <= 400 &&
+             data.txTimestamp is int && data.txTimestamp >= 0;
+    }
+
+    function isValidChequeInstallment(data) {
+      return data.kind is string && data.kind in ['CHEQUE', 'INSTALLMENT'] &&
+             data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 120 &&
+             data.phone is string && data.phone.size() <= 40 &&
+             isNonNegNumber(data.amount) &&
+             isNonNegNumber(data.paidAmount) &&
+             data.bankOrNote is string && data.bankOrNote.size() <= 400 &&
+             data.dueDateMillis is int && data.dueDateMillis >= 0 &&
+             data.status is string && data.status in ['PENDING', 'CLEARED', 'BOUNCED'] &&
+             data.txTimestamp is int && data.txTimestamp >= 0;
+    }
+
+    function isValidTrashItem(data) {
+      return data.entityType is string && data.entityType in ['CUSTOMER', 'PRODUCT', 'ORDER', 'NOTE', 'STAFF'] &&
+             data.displayTitle is string && data.displayTitle.size() >= 1 && data.displayTitle.size() <= 200 &&
+             data.subtitle is string && data.subtitle.size() <= 300 &&
+             data.payloadJson is string && data.payloadJson.size() <= 25000 &&
+             data.deletedAtMillis is int && data.deletedAtMillis >= 0;
+    }
+
+    function isValidProductBundle(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 150 &&
+             isNonNegNumber(data.sellingPrice) &&
+             data.itemsJson is string && data.itemsJson.size() <= 20000 &&
+             data.description is string && data.description.size() <= 500 &&
+             data.localCreatedAt is int && data.localCreatedAt >= 0;
+    }
+
+    function isValidMessageTemplate(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 150 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+             data.body is string && data.body.size() <= 2000 &&
+             data.localUpdatedAt is int && data.localUpdatedAt >= 0;
+    }
+
     // ---- User Document & Scoped Subcollections ----
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -221,7 +335,7 @@ service cloud.firestore {
                        isValidId(userId) &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'email', 'displayName', 'shopName', 'shopPhone', 'shopAddress', 'darkMode', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'email', 'displayName', 'photoUrl', 'shopName', 'shopPhone', 'shopAddress', 'darkMode', 'themePrimaryHex', 'themeSecondaryHex', 'themeAccentHex', 'themeBgHex', 'themePhotoOpacity', 'themePhotoTarget', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'displayName', 'photoUrl', 'shopName', 'shopPhone', 'shopAddress', 'darkMode', 'themePrimaryHex', 'themeSecondaryHex', 'themeAccentHex', 'themeBgHex', 'themePhotoOpacity', 'themePhotoTarget', 'themePhotoData', 'appLanguage', 'appLockEnabled', 'appLockPinHash', 'appLockBiometricEnabled', 'reminderNotificationsEnabled', 'pinnedProductIds', 'customModuleOrder', 'createdAt', 'updatedAt']) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidUserProfile(incoming());
@@ -236,8 +350,8 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoUrl', 'updatedAt']) ||
                          incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'shopPhone', 'shopAddress', 'updatedAt']) ||
                          incoming().diff(existing()).affectedKeys().hasOnly(['darkMode', 'updatedAt']) ||
-                         incoming().diff(existing()).affectedKeys().hasOnly(['themePrimaryHex', 'themeSecondaryHex', 'themeAccentHex', 'themeBgHex', 'themePhotoOpacity', 'themePhotoTarget', 'updatedAt']) ||
-                         incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoUrl', 'shopName', 'shopPhone', 'shopAddress', 'darkMode', 'themePrimaryHex', 'themeSecondaryHex', 'themeAccentHex', 'themeBgHex', 'themePhotoOpacity', 'themePhotoTarget', 'updatedAt'])
+                         incoming().diff(existing()).affectedKeys().hasOnly(['themePrimaryHex', 'themeSecondaryHex', 'themeAccentHex', 'themeBgHex', 'themePhotoOpacity', 'themePhotoTarget', 'themePhotoData', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoUrl', 'shopName', 'shopPhone', 'shopAddress', 'darkMode', 'themePrimaryHex', 'themeSecondaryHex', 'themeAccentHex', 'themeBgHex', 'themePhotoOpacity', 'themePhotoTarget', 'themePhotoData', 'appLanguage', 'appLockEnabled', 'appLockPinHash', 'appLockBiometricEnabled', 'reminderNotificationsEnabled', 'pinnedProductIds', 'customModuleOrder', 'updatedAt'])
                        );
 
       allow delete: if isOwner(userId) && isValidId(userId);
@@ -250,7 +364,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(customerId) &&
                          incoming().keys().hasAll(['name', 'phone', 'address', 'openingBalance', 'currentBalance', 'localCreatedAt', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['name', 'phone', 'address', 'openingBalance', 'currentBalance', 'promisedPayDateMillis', 'localCreatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['name', 'phone', 'address', 'marketArea', 'locationUrl', 'creditLimit', 'openingBalance', 'currentBalance', 'promisedPayDateMillis', 'localCreatedAt', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidCustomer(incoming());
@@ -264,7 +378,7 @@ service cloud.firestore {
                          (
                            incoming().diff(existing()).affectedKeys().hasOnly(['currentBalance', 'updatedAt']) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['promisedPayDateMillis', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'openingBalance', 'currentBalance', 'promisedPayDateMillis', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'marketArea', 'locationUrl', 'creditLimit', 'openingBalance', 'currentBalance', 'promisedPayDateMillis', 'updatedAt'])
                          );
 
         allow delete: if isOwner(userId) && isValidId(customerId);
@@ -278,7 +392,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(entryId) &&
                          incoming().keys().hasAll(['customerId', 'type', 'saleAmount', 'depositAmount', 'balanceAfter', 'description', 'paymentMethod', 'txTimestamp', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['customerId', 'type', 'saleAmount', 'depositAmount', 'balanceAfter', 'description', 'paymentMethod', 'txTimestamp', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['customerId', 'type', 'saleAmount', 'depositAmount', 'balanceAfter', 'description', 'paymentMethod', 'photoData', 'txTimestamp', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidLedgerEntry(incoming());
@@ -291,7 +405,7 @@ service cloud.firestore {
                          isValidTimestamp(incoming().updatedAt) &&
                          (
                            incoming().diff(existing()).affectedKeys().hasOnly(['balanceAfter', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['type', 'saleAmount', 'depositAmount', 'balanceAfter', 'description', 'paymentMethod', 'txTimestamp', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['type', 'saleAmount', 'depositAmount', 'balanceAfter', 'description', 'paymentMethod', 'photoData', 'txTimestamp', 'updatedAt'])
                          );
 
         allow delete: if isOwner(userId) && isValidId(entryId);
@@ -356,7 +470,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(productId) &&
                          incoming().keys().hasAll(['name', 'category', 'brand', 'stockUnit', 'purchasePrice', 'sellingPrice', 'stock', 'details', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['name', 'category', 'brand', 'stockUnit', 'purchasePrice', 'sellingPrice', 'stock', 'details', 'photoData', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['name', 'category', 'brand', 'stockUnit', 'purchasePrice', 'sellingPrice', 'wholesalePrice', 'barcode', 'stock', 'details', 'photoData', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidProduct(incoming());
@@ -370,7 +484,7 @@ service cloud.firestore {
                            incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'purchasePrice', 'localUpdatedAt', 'updatedAt']) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['category', 'updatedAt']) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['brand', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'brand', 'stockUnit', 'purchasePrice', 'sellingPrice', 'stock', 'details', 'photoData', 'localUpdatedAt', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'brand', 'stockUnit', 'purchasePrice', 'sellingPrice', 'wholesalePrice', 'barcode', 'stock', 'details', 'photoData', 'localUpdatedAt', 'updatedAt'])
                          );
 
         allow delete: if isOwner(userId) && isValidId(productId);
@@ -617,6 +731,237 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'paidAtTimestamp', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(paymentId);
+      }
+
+      // 16. Area-wise Market Off-day & Haat Schedules
+      match /marketSchedules/{scheduleId} {
+        allow get: if isOwner(userId) && isValidId(scheduleId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(scheduleId) &&
+                         incoming().keys().hasAll(['areaName', 'subLocation', 'offDays', 'haatDays', 'haatTimeOrNote', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['areaName', 'subLocation', 'offDays', 'haatDays', 'haatTimeOrNote', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidMarketSchedule(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(scheduleId) &&
+                         isValidMarketSchedule(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['areaName', 'subLocation', 'offDays', 'haatDays', 'haatTimeOrNote', 'localUpdatedAt', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(scheduleId);
+      }
+
+      // 17. Day-End Cash Closings
+      match /cashClosings/{closingId} {
+        allow get: if isOwner(userId) && isValidId(closingId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(closingId) &&
+                         incoming().keys().hasAll(['dateKey', 'openingCash', 'cashSales', 'collections', 'expensesAndPurchases', 'expectedCash', 'countedCash', 'difference', 'note', 'txTimestamp', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['dateKey', 'openingCash', 'cashSales', 'collections', 'expensesAndPurchases', 'expectedCash', 'countedCash', 'difference', 'note', 'txTimestamp', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidCashClosing(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(closingId) &&
+                         isValidCashClosing(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['dateKey', 'openingCash', 'cashSales', 'collections', 'expensesAndPurchases', 'expectedCash', 'countedCash', 'difference', 'note', 'txTimestamp', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(closingId);
+      }
+
+      // 18. Stock Adjustments (Returns & Damages)
+      match /stockAdjustments/{adjId} {
+        allow get: if isOwner(userId) && isValidId(adjId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(adjId) &&
+                         incoming().keys().hasAll(['kind', 'productId', 'productName', 'partyName', 'quantity', 'unitPrice', 'totalAmount', 'reason', 'txTimestamp', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['kind', 'productId', 'productName', 'partyId', 'partyName', 'quantity', 'unitPrice', 'totalAmount', 'reason', 'txTimestamp', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidStockAdjustment(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(adjId) &&
+                         isValidStockAdjustment(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['kind', 'productId', 'productName', 'partyId', 'partyName', 'quantity', 'unitPrice', 'totalAmount', 'reason', 'txTimestamp', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(adjId);
+      }
+
+      // 19. Multi-Warehouse Stock
+      match /warehouseStock/{stockId} {
+        allow get: if isOwner(userId) && isValidId(stockId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(stockId) &&
+                         incoming().keys().hasAll(['warehouseName', 'productId', 'productName', 'quantity', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['warehouseName', 'productId', 'productName', 'quantity', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidWarehouseStock(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(stockId) &&
+                         isValidWarehouseStock(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['warehouseName', 'productId', 'productName', 'quantity', 'localUpdatedAt', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(stockId);
+      }
+
+      // 20. Stock Transfers
+      match /stockTransfers/{transferId} {
+        allow get: if isOwner(userId) && isValidId(transferId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(transferId) &&
+                         incoming().keys().hasAll(['productId', 'productName', 'fromWarehouse', 'toWarehouse', 'quantity', 'note', 'txTimestamp', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['productId', 'productName', 'fromWarehouse', 'toWarehouse', 'quantity', 'note', 'txTimestamp', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidStockTransfer(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(transferId) &&
+                         isValidStockTransfer(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['productId', 'productName', 'fromWarehouse', 'toWarehouse', 'quantity', 'note', 'txTimestamp', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(transferId);
+      }
+
+      // 21. Split Payment / MFS Breakdowns
+      match /paymentBreakdowns/{breakdownId} {
+        allow get: if isOwner(userId) && isValidId(breakdownId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(breakdownId) &&
+                         incoming().keys().hasAll(['partyName', 'direction', 'cashAmount', 'bkashAmount', 'nagadAmount', 'bankAmount', 'totalAmount', 'referenceNote', 'txTimestamp', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['partyName', 'direction', 'cashAmount', 'bkashAmount', 'nagadAmount', 'bankAmount', 'totalAmount', 'referenceNote', 'txTimestamp', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidPaymentBreakdown(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(breakdownId) &&
+                         isValidPaymentBreakdown(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['partyName', 'direction', 'cashAmount', 'bkashAmount', 'nagadAmount', 'bankAmount', 'totalAmount', 'referenceNote', 'txTimestamp', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(breakdownId);
+      }
+
+      // 22. Cheque & Installments
+      match /chequeInstallments/{chequeId} {
+        allow get: if isOwner(userId) && isValidId(chequeId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(chequeId) &&
+                         incoming().keys().hasAll(['kind', 'partyName', 'phone', 'amount', 'paidAmount', 'bankOrNote', 'dueDateMillis', 'status', 'txTimestamp', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['kind', 'partyName', 'phone', 'amount', 'paidAmount', 'bankOrNote', 'dueDateMillis', 'status', 'txTimestamp', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidChequeInstallment(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(chequeId) &&
+                         isValidChequeInstallment(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['kind', 'partyName', 'phone', 'amount', 'paidAmount', 'bankOrNote', 'dueDateMillis', 'status', 'txTimestamp', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(chequeId);
+      }
+
+      // 23. 30-Day Recycle Bin (Trash Items)
+      match /trashItems/{trashId} {
+        allow get: if isOwner(userId) && isValidId(trashId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(trashId) &&
+                         incoming().keys().hasAll(['entityType', 'displayTitle', 'subtitle', 'payloadJson', 'deletedAtMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['entityType', 'displayTitle', 'subtitle', 'payloadJson', 'deletedAtMillis', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidTrashItem(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(trashId) &&
+                         isValidTrashItem(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['entityType', 'displayTitle', 'subtitle', 'payloadJson', 'deletedAtMillis', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(trashId);
+      }
+
+      // 24. Product Bundles / Set Sales
+      match /productBundles/{bundleId} {
+        allow get: if isOwner(userId) && isValidId(bundleId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(bundleId) &&
+                         incoming().keys().hasAll(['name', 'sellingPrice', 'itemsJson', 'description', 'localCreatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['name', 'sellingPrice', 'itemsJson', 'description', 'localCreatedAt', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidProductBundle(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(bundleId) &&
+                         isValidProductBundle(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().localCreatedAt == existing().localCreatedAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sellingPrice', 'itemsJson', 'description', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(bundleId);
+      }
+
+      // 25. Message Templates
+      match /messageTemplates/{templateId} {
+        allow get: if isOwner(userId) && isValidId(templateId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(templateId) &&
+                         incoming().keys().hasAll(['title', 'category', 'body', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['title', 'category', 'body', 'localUpdatedAt', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidMessageTemplate(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(templateId) &&
+                         isValidMessageTemplate(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'body', 'localUpdatedAt', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(templateId);
       }
     }
   }

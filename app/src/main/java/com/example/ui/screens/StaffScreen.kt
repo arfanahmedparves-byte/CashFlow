@@ -35,6 +35,8 @@ import com.example.ui.components.EmptyStateView
 import com.example.ui.theme.LocalDragonColors
 import com.example.util.BengaliFormat
 import com.example.util.LocalAppStrings
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import java.util.Calendar
 
 private val HalfDayOrange = Color(0xFFF97316)
@@ -61,7 +63,27 @@ fun StaffScreen(
         onEnsureAutoAttendance()
     }
 
-    var selectedStaffId by remember(staffList) { mutableStateOf(staffList.firstOrNull()?.id) }
+    LaunchedEffect(Unit) {
+        onEnsureAutoAttendance()
+        while (isActive) {
+            val now = Calendar.getInstance()
+            if (now.get(Calendar.HOUR_OF_DAY) < 12) {
+                val noon = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, 12)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 2)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                delay((noon.timeInMillis - now.timeInMillis).coerceAtLeast(1_000L))
+                onEnsureAutoAttendance()
+            } else {
+                delay(60_000L)
+                onEnsureAutoAttendance()
+            }
+        }
+    }
+
+    var selectedStaffId by remember { mutableStateOf<Long?>(null) }
     val selectedStaff = staffList.firstOrNull { it.id == selectedStaffId } ?: staffList.firstOrNull()
 
     val nowCal = remember { Calendar.getInstance() }

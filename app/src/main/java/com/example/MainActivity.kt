@@ -2,7 +2,7 @@ package com.example
 
 import android.os.Bundle
 import android.util.Log
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.EnterTransition
@@ -19,7 +19,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
@@ -43,14 +45,20 @@ import com.example.data.local.PreferencesManager
 import com.example.data.local.ShopSettings
 import com.example.data.remote.FirestoreCloudSync
 import com.example.data.repository.DragonRepository
+import com.example.data.repository.SmartFeaturesRepository
+import com.example.data.local.ChequeStatus
 import com.example.ui.components.*
 import com.example.ui.navigation.Routes
 import com.example.ui.screens.*
+import com.example.ui.screens.smart.*
 import com.example.ui.theme.DragonEnterpriseTheme
 import com.example.ui.theme.LocalDragonColors
 import com.example.ui.viewmodel.DragonViewModel
+import com.example.ui.viewmodel.SmartFeaturesViewModel
+import com.example.widget.DragonSummaryWidgetProvider
 import com.example.util.ImageUtils
 import com.example.util.LocalAppStrings
+import com.example.util.MarketReminderScheduler
 import com.example.util.configureAppCheck
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -65,7 +73,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
@@ -142,6 +150,10 @@ fun DragonEnterpriseApp(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> vm.onAppForeground()
+                Lifecycle.Event.ON_RESUME -> {
+                    vm.ensureTodayAutoAttendance()
+                    vm.onAppResumeCheckPostCall()
+                }
                 Lifecycle.Event.ON_STOP -> vm.onAppBackground()
                 else -> Unit
             }
@@ -153,17 +165,26 @@ fun DragonEnterpriseApp(
     }
 
     val settings by vm.settings.collectAsStateWithLifecycle()
+    var isAppUnlocked by remember { mutableStateOf(false) }
 
     DragonEnterpriseTheme(settings = settings) {
-        MainAppShell(
-            user = user,
-            settings = settings,
-            vm = vm,
-            credentialManager = credentialManager
-        )
+        if (settings.appLockEnabled && settings.appLockPinHash.isNotBlank() && !isAppUnlocked) {
+            AppLockGateScreen(
+                settings = settings,
+                onUnlock = { isAppUnlocked = true }
+            )
+        } else {
+            MainAppShell(
+                user = user,
+                settings = settings,
+                vm = vm,
+                credentialManager = credentialManager
+            )
+        }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MainAppShell(
     user: FirebaseUser,
@@ -182,6 +203,48 @@ private fun MainAppShell(
     var showQuickEntrySheet by remember { mutableStateOf(false) }
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var showNewPartyModal by remember { mutableStateOf(false) }
+    var postCallDatePickerCustomerId by remember { mutableStateOf<Long?>(null) }
+
+    val context = LocalContext.current
+    val smartVm: SmartFeaturesViewModel = viewModel(
+        key = "smart_${user.uid}",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = DragonDatabase.getInstance(app)
+                val smartRepo = SmartFeaturesRepository(db, vm.repository)
+                SmartFeaturesViewModel(
+                    smartRepo = smartRepo,
+                    onToast = { msg -> vm.showToastMessage(msg) }
+                )
+            }
+        }
+    )
+
+    val liveSummaryForWidget by vm.summary.collectAsStateWithLifecycle()
+    LaunchedEffect(
+        settings.shopName,
+        liveSummaryForWidget.todaySalesTotal,
+        liveSummaryForWidget.todayCollectionTotal,
+        liveSummaryForWidget.totalReceivable
+    ) {
+        DragonSummaryWidgetProvider.saveSnapshotAndRefresh(
+            context = context,
+            shopName = settings.shopName,
+            todaySales = liveSummaryForWidget.todaySalesTotal,
+            todayCollection = liveSummaryForWidget.todayCollectionTotal,
+            totalDue = liveSummaryForWidget.totalReceivable
+        )
+    }
+
+    LaunchedEffect(settings.reminderNotificationsEnabled) {
+        if (settings.reminderNotificationsEnabled) {
+            MarketReminderScheduler.scheduleDailyAlarm(context)
+            MarketReminderScheduler.maybePostDailyReminder(context, force = false)
+        } else {
+            MarketReminderScheduler.cancelDailyAlarm(context)
+        }
+    }
 
     LaunchedEffect(Unit) {
         vm.snackbarEvents.collect { msg ->
@@ -189,22 +252,36 @@ private fun MainAppShell(
         }
     }
 
+    LaunchedEffect(Unit) {
+        vm.undoSnackbarEvents.collect { (msg, expectedTitle) ->
+            val result = snackbarHostState.showSnackbar(
+                message = msg,
+                actionLabel = "ফিরিয়ে আনুন",
+                duration = SnackbarDuration.Long
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                smartVm.undoLatestDelete(expectedTitle)
+            }
+        }
+    }
+
     val s = LocalAppStrings.current
     val bottomTabs = remember(s) {
         listOf(
-            BottomTabItem(s.tabHisabPay, Icons.Filled.Payments, Icons.Outlined.Payments, Routes.HISAB_PAY),
-            BottomTabItem(s.tabAiAgent, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, Routes.AI_AGENT),
+            BottomTabItem(s.tabHisabPay, Icons.Filled.Mic, Icons.Outlined.Mic, Routes.VOICE_ENTRY),
+            BottomTabItem(s.tabAiAgent, Icons.Filled.QrCodeScanner, Icons.Outlined.QrCodeScanner, Routes.BARCODE_SCANNER),
             BottomTabItem(s.tabHome, Icons.Filled.Home, Icons.Outlined.Home, Routes.HOME),
-            BottomTabItem(s.tabCashbox, Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet, Routes.CASHBOX),
-            BottomTabItem(s.tabNewParty, Icons.Filled.PersonAdd, Icons.Outlined.PersonAdd, "modal_new_party", isModalAction = true)
+            BottomTabItem(s.tabCashbox, Icons.Filled.Search, Icons.Outlined.Search, Routes.GLOBAL_SEARCH),
+            BottomTabItem(s.tabNewParty, Icons.Filled.PointOfSale, Icons.Outlined.PointOfSale, Routes.CASH_CLOSING)
         )
     }
 
     val showBottomBar = currentRoute in setOf(
         Routes.HOME,
-        Routes.HISAB_PAY,
-        Routes.AI_AGENT,
-        Routes.CASHBOX
+        Routes.VOICE_ENTRY,
+        Routes.BARCODE_SCANNER,
+        Routes.GLOBAL_SEARCH,
+        Routes.CASH_CLOSING
     )
 
     fun navigateSingleTop(route: String) {
@@ -231,6 +308,8 @@ private fun MainAppShell(
                 modifier = Modifier.fillMaxSize()
             )
         }
+        val drawerPendingSyncCount by vm.pendingSyncCount.collectAsStateWithLifecycle()
+        val drawerIsOnline by vm.isNetworkOnline.collectAsStateWithLifecycle()
         ModalNavigationDrawer(
             drawerState = drawerState,
             gesturesEnabled = currentRoute == Routes.HOME,
@@ -243,6 +322,9 @@ private fun MainAppShell(
                     onSetLanguage = { lang -> vm.setAppLanguage(lang) },
                     onUpdateShopProfile = { n, p, a -> vm.updateShopProfile(n, p, a) },
                     onSyncNow = { vm.syncNow() },
+                    pendingSyncCount = drawerPendingSyncCount,
+                    isOnline = drawerIsOnline,
+                    onRestoreFromCloud = { vm.restoreFromCloudManually() },
                     onNavigate = { r -> navController.navigate(r) },
                     onSignOut = {
                         scope.launch {
@@ -322,19 +404,21 @@ private fun MainAppShell(
                         val customers by vm.customers.collectAsStateWithLifecycle()
                         val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
                         val isSyncing by vm.isSyncing.collectAsStateWithLifecycle()
+                        val backupBadgeState by vm.backupBadgeState.collectAsStateWithLifecycle()
                         HomeScreen(
                             settings = settings,
                             summary = summary,
                             customers = customers,
                             searchQuery = searchQuery,
                             isSyncing = isSyncing,
+                            backupBadgeState = backupBadgeState,
                             onSearchChange = { vm.updateSearchQuery(it) },
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onSyncClick = { vm.syncNow() },
                             onNotificationsClick = { showNotificationsSheet = true },
                             onQuickEntryClick = { showQuickEntrySheet = true },
                             onNavigate = { route ->
-                                if (route in setOf(Routes.HISAB_PAY, Routes.AI_AGENT, Routes.CASHBOX)) {
+                                if (route in setOf(Routes.VOICE_ENTRY, Routes.BARCODE_SCANNER, Routes.GLOBAL_SEARCH, Routes.CASH_CLOSING)) {
                                     navigateSingleTop(route)
                                 } else {
                                     navController.navigate(route)
@@ -398,13 +482,21 @@ private fun MainAppShell(
                     composable(Routes.CUSTOMERS) {
                         val customers by vm.customers.collectAsStateWithLifecycle()
                         val allLedgerEntries by vm.allLedgerEntries.collectAsStateWithLifecycle()
+                        val marketSchedules by smartVm.marketSchedules.collectAsStateWithLifecycle()
                         CustomersScreen(
                             customers = customers,
                             ledgerEntries = allLedgerEntries,
                             settings = settings,
+                            marketSchedules = marketSchedules,
                             onBack = { navController.popBackStack() },
                             onAddCustomer = { name, phone, addr, opening ->
                                 vm.addCustomer(name, phone, addr, opening)
+                            },
+                            onAddCustomerWithMarket = { name, phone, addr, opening, area ->
+                                vm.addCustomer(name, phone, addr, opening, marketArea = area)
+                            },
+                            onAddCustomerFull = { name, phone, addr, opening, area, locUrl ->
+                                vm.addCustomer(name, phone, addr, opening, marketArea = area, locationUrl = locUrl)
                             },
                             onOpenQuickEntry = { cid ->
                                 navController.navigate(Routes.customerQuickEntry(cid))
@@ -412,6 +504,7 @@ private fun MainAppShell(
                             onOpenLedger = { cid ->
                                 navController.navigate(Routes.customerLedger(cid))
                             },
+                            onCustomerCalled = { cid -> vm.onCustomerCallStarted(cid) },
                             onShowMessage = { vm.showToastMessage(it) }
                         )
                     }
@@ -453,6 +546,13 @@ private fun MainAppShell(
                         arguments = listOf(navArgument("customerId") { type = NavType.LongType })
                     ) { backStack ->
                         val customers by vm.customers.collectAsStateWithLifecycle()
+                        val marketSchedules by smartVm.marketSchedules.collectAsStateWithLifecycle()
+                        val marketAreaOptions = remember(marketSchedules, customers) {
+                            (marketSchedules.map { it.areaName.trim() } + customers.map { it.marketArea.trim() })
+                                .filter { it.isNotBlank() }
+                                .distinctBy { it.lowercase() }
+                                .sorted()
+                        }
                         val customerId = backStack.arguments?.getLong("customerId") ?: -1L
                         val customer = customers.firstOrNull { it.id == customerId }
                         val entries by vm.observeCustomerLedger(customerId)
@@ -462,6 +562,7 @@ private fun MainAppShell(
                             customer = customer,
                             entries = entries,
                             settings = settings,
+                            marketAreaOptions = marketAreaOptions,
                             onBack = { navController.popBackStack() },
                             onAddEntry = { type, saleAmt, depAmt, desc, method, photo, ts, onEntryCreated ->
                                 vm.addLedgerEntry(customerId, type, saleAmt, depAmt, desc, method, photo, ts, onEntryCreated)
@@ -487,6 +588,7 @@ private fun MainAppShell(
                                 vm.updateCustomerPromisedDate(customerId, dateMillis)
                             },
                             onCompressPhoto = { uri -> vm.compressReceiptImage(uri) },
+                            onCustomerCalled = { cid -> vm.onCustomerCallStarted(cid) },
                             onShowMessage = { vm.showToastMessage(it) }
                         )
                     }
@@ -539,9 +641,12 @@ private fun MainAppShell(
 
                     composable(Routes.PRODUCTS) {
                         val products by vm.products.collectAsStateWithLifecycle()
+                        val sortedProducts = remember(products, settings.pinnedProductIds) {
+                            products.sortedByDescending { it.id in settings.pinnedProductIds }
+                        }
                         val catalogTags by vm.catalogTags.collectAsStateWithLifecycle()
                         ProductsScreen(
-                            products = products,
+                            products = sortedProducts,
                             catalogTags = catalogTags,
                             onBack = { navController.popBackStack() },
                             onOpenProductDetail = { pid -> navController.navigate(Routes.productDetail(pid)) },
@@ -582,14 +687,17 @@ private fun MainAppShell(
                     composable(Routes.POS_SALE) {
                         val customers by vm.customers.collectAsStateWithLifecycle()
                         val products by vm.products.collectAsStateWithLifecycle()
+                        val sortedProducts = remember(products, settings.pinnedProductIds) {
+                            products.sortedByDescending { it.id in settings.pinnedProductIds }
+                        }
                         val catalogTags by vm.catalogTags.collectAsStateWithLifecycle()
                         PosSaleScreen(
                             customers = customers,
-                            products = products,
+                            products = sortedProducts,
                             catalogTags = catalogTags,
                             onBack = { navController.popBackStack() },
                             onAddCustomer = { name, phone, addr, opening, onDone ->
-                                vm.addCustomer(name, phone, addr, opening, onDone)
+                                vm.addCustomer(name, phone, addr, opening, onDone = onDone)
                             },
                             onSaveProduct = { prod, onDone ->
                                 vm.saveProduct(prod, onDone)
@@ -618,7 +726,7 @@ private fun MainAppShell(
                             catalogTags = catalogTags,
                             onBack = { navController.popBackStack() },
                             onAddCustomer = { name, phone, addr, opening, onDone ->
-                                vm.addCustomer(name, phone, addr, opening, onDone)
+                                vm.addCustomer(name, phone, addr, opening, onDone = onDone)
                             },
                             onCreateOrder = { cust, name, phone, addr, date, items, note, saveAsCustomer ->
                                 vm.createOrder(cust, name, phone, addr, date, items, note, saveAsCustomer)
@@ -836,6 +944,198 @@ private fun MainAppShell(
                             onBack = { navController.popBackStack() }
                         )
                     }
+
+                    composable(Routes.SMART_HUB) {
+                        val trash by smartVm.trashItems.collectAsStateWithLifecycle()
+                        SmartHubScreen(
+                            trashCount = trash.size,
+                            onBack = { navController.popBackStack() },
+                            onNavigate = { route -> navController.navigate(route) }
+                        )
+                    }
+
+                    composable(Routes.RECEIPT_SCANNER) {
+                        val scanState by smartVm.scanState.collectAsStateWithLifecycle()
+                        ReceiptScannerScreen(
+                            scanState = scanState,
+                            onScanBitmap = { smartVm.scanReceipt(it) },
+                            onImportResult = { smartVm.importScannedReceiptAsPurchase(it) },
+                            onClear = { smartVm.clearScanState() },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(Routes.BUSINESS_REPORT) {
+                        val sales by vm.sales.collectAsStateWithLifecycle()
+                        val purchases by vm.purchases.collectAsStateWithLifecycle()
+                        val ledgerEntries by vm.allLedgerEntries.collectAsStateWithLifecycle()
+                        val splits by smartVm.paymentBreakdowns.collectAsStateWithLifecycle()
+                        BusinessReportScreen(
+                            shopName = settings.shopName,
+                            sales = sales,
+                            purchases = purchases,
+                            ledgerEntries = ledgerEntries,
+                            paymentBreakdowns = splits,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(Routes.RECYCLE_BIN) {
+                        val trash by smartVm.trashItems.collectAsStateWithLifecycle()
+                        RecycleBinScreen(
+                            trashItems = trash,
+                            onBack = { navController.popBackStack() },
+                            onRestore = { smartVm.restoreTrashItem(it) },
+                            onDeletePermanently = { smartVm.deleteTrashPermanently(it) },
+                            onEmptyTrash = { smartVm.emptyTrash() }
+                        )
+                    }
+
+                    composable(Routes.VOICE_ENTRY) {
+                        val customers by vm.customers.collectAsStateWithLifecycle()
+                        VoiceEntryScreen(
+                            customers = customers,
+                            onBack = { navigateSingleTop(Routes.HOME) },
+                            onSaveEntry = { cid, type, amt, note ->
+                                if (type == com.example.data.local.LedgerType.PAYMENT) {
+                                    vm.recordDueCollection(cid, amt, "নগদ", note)
+                                } else {
+                                    vm.addLedgerEntry(cid, type, amt, 0.0, note, "বাকি", null, System.currentTimeMillis())
+                                }
+                            },
+                            onCreateCustomerAndSave = { name, type, amt, note ->
+                                vm.addCustomer(name, "", "", 0.0, onDone = { newId ->
+                                    if (type == com.example.data.local.LedgerType.PAYMENT) {
+                                        vm.recordDueCollection(newId, amt, "নগদ", note)
+                                    } else {
+                                        vm.addLedgerEntry(newId, type, amt, 0.0, note, "বাকি", null, System.currentTimeMillis())
+                                    }
+                                })
+                            }
+                        )
+                    }
+
+                    composable(Routes.BARCODE_SCANNER) {
+                        val products by vm.products.collectAsStateWithLifecycle()
+                        BarcodeScannerScreen(
+                            products = products,
+                            onBack = { navigateSingleTop(Routes.HOME) },
+                            onQuickAddStock = { prod, qty ->
+                                vm.saveProduct(prod.copy(stock = prod.stock + qty))
+                            },
+                            onAssignBarcode = { prod, code ->
+                                smartVm.updateProductBarcode(prod, code)
+                            },
+                            onOpenPos = { navController.navigate(Routes.POS_SALE) }
+                        )
+                    }
+
+                    composable(Routes.APP_LOCK_SETTINGS) {
+                        AppLockSettingsScreen(
+                            settings = settings,
+                            onBack = { navController.popBackStack() },
+                            onSaveLock = { enabled, pinHash, bio ->
+                                vm.setAppLock(enabled, pinHash, bio)
+                            }
+                        )
+                    }
+
+                    composable(Routes.CASH_CLOSING) {
+                        val sales by vm.sales.collectAsStateWithLifecycle()
+                        val ledgerEntries by vm.allLedgerEntries.collectAsStateWithLifecycle()
+                        val purchases by vm.purchases.collectAsStateWithLifecycle()
+                        val staffAdvances by vm.staffAdvances.collectAsStateWithLifecycle()
+                        val closings by smartVm.cashClosings.collectAsStateWithLifecycle()
+                        CashClosingScreen(
+                            sales = sales,
+                            ledgerEntries = ledgerEntries,
+                            purchases = purchases,
+                            staffAdvances = staffAdvances,
+                            closings = closings,
+                            onBack = { navigateSingleTop(Routes.HOME) },
+                            onSaveClosing = { smartVm.saveCashClosing(it) },
+                            onDeleteClosing = { smartVm.deleteCashClosing(it) }
+                        )
+                    }
+
+                    composable(Routes.GLOBAL_SEARCH) {
+                        val customers by vm.customers.collectAsStateWithLifecycle()
+                        val suppliers by vm.suppliers.collectAsStateWithLifecycle()
+                        val products by vm.products.collectAsStateWithLifecycle()
+                        val orders by vm.orders.collectAsStateWithLifecycle()
+                        val sales by vm.sales.collectAsStateWithLifecycle()
+                        val notes by vm.notes.collectAsStateWithLifecycle()
+                        val staffList by vm.staffList.collectAsStateWithLifecycle()
+                        GlobalSearchScreen(
+                            customers = customers,
+                            suppliers = suppliers,
+                            products = products,
+                            orders = orders,
+                            sales = sales,
+                            notes = notes,
+                            staffList = staffList,
+                            onBack = { navigateSingleTop(Routes.HOME) },
+                            onOpenCustomer = { cid -> navController.navigate(Routes.customerLedger(cid)) },
+                            onOpenProduct = { pid -> navController.navigate(Routes.productDetail(pid)) },
+                            onNavigate = { route -> navController.navigate(route) }
+                        )
+                    }
+
+                    composable(Routes.EXPORT_CENTER) {
+                        val customers by vm.customers.collectAsStateWithLifecycle()
+                        val products by vm.products.collectAsStateWithLifecycle()
+                        val sales by vm.sales.collectAsStateWithLifecycle()
+                        ExportCenterScreen(
+                            settings = settings,
+                            customers = customers,
+                            products = products,
+                            sales = sales,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(Routes.REMINDERS) {
+                        val customers by vm.customers.collectAsStateWithLifecycle()
+                        val products by vm.products.collectAsStateWithLifecycle()
+                        val cheques by smartVm.chequeInstallments.collectAsStateWithLifecycle()
+                        val marketSchedules by smartVm.marketSchedules.collectAsStateWithLifecycle()
+                        RemindersScreen(
+                            settings = settings,
+                            customers = customers,
+                            products = products,
+                            cheques = cheques,
+                            marketSchedules = marketSchedules,
+                            onToggleReminders = { vm.setReminderNotificationsEnabled(it) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(Routes.SHORTCUTS_PINS) {
+                        val products by vm.products.collectAsStateWithLifecycle()
+                        ShortcutsAndPinsScreen(
+                            settings = settings,
+                            products = products,
+                            onTogglePinProduct = { vm.togglePinnedProduct(it) },
+                            onSaveModuleOrder = { vm.setCustomModuleOrder(it) },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(Routes.MARKET_SCHEDULE) {
+                        val schedules by smartVm.marketSchedules.collectAsStateWithLifecycle()
+                        val customers by vm.customers.collectAsStateWithLifecycle()
+                        MarketScheduleScreen(
+                            schedules = schedules,
+                            customers = customers,
+                            onBack = { navController.popBackStack() },
+                            onSave = { smartVm.saveMarketSchedule(it) },
+                            onDelete = { smartVm.deleteMarketSchedule(it) },
+                            onOpenCustomerLedger = { cid ->
+                                navController.navigate(Routes.customerLedger(cid))
+                            },
+                            onCustomerCalled = { cid -> vm.onCustomerCallStarted(cid) }
+                        )
+                    }
                 }
             }
         }
@@ -846,7 +1146,7 @@ private fun MainAppShell(
             onDismiss = { showQuickEntrySheet = false },
             onNewCustomer = { showNewPartyModal = true },
             onNewSale = { navController.navigate(Routes.POS_SALE) },
-            onDueCollection = { navigateSingleTop(Routes.HISAB_PAY) },
+            onDueCollection = { navController.navigate(Routes.HISAB_PAY) },
             onNewOrder = { navController.navigate(Routes.ORDERS) }
         )
     }
@@ -861,12 +1161,148 @@ private fun MainAppShell(
     }
 
     if (showNewPartyModal) {
+        var newPartyLocationUrl by remember { mutableStateOf("") }
         AddCustomerModal(
+            showLocationUrlField = true,
+            onSaveLocationUrl = { newPartyLocationUrl = it },
             onDismiss = { showNewPartyModal = false },
             onSave = { name, phone, address, opening ->
-                vm.addCustomer(name, phone, address, opening)
+                vm.addCustomer(name, phone, address, opening, locationUrl = newPartyLocationUrl)
                 showNewPartyModal = false
             }
         )
+    }
+
+    val postCallCustomerId by vm.pendingPostCallCustomerId.collectAsStateWithLifecycle()
+    val allCustomersForPrompt by vm.customers.collectAsStateWithLifecycle()
+    val postCallCustomer = remember(postCallCustomerId, allCustomersForPrompt) {
+        postCallCustomerId?.let { id -> allCustomersForPrompt.firstOrNull { it.id == id } }
+    }
+    if (postCallCustomer != null) {
+        val bal = postCallCustomer.currentBalance
+        val balSummary = when {
+            bal > 0.005 -> "বর্তমান বাকি: ${com.example.util.BengaliFormat.formatTaka(bal)}"
+            bal < -0.005 -> "বর্তমান অগ্রিম: ${com.example.util.BengaliFormat.formatTaka(-bal)}"
+            else -> "বর্তমান ব্যালেন্স: পরিশোধিত (৳০)"
+        }
+        AlertDialog(
+            onDismissRequest = { vm.dismissPostCallPrompt() },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.PhoneCallback,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = {
+                Text(
+                    text = "কল শেষ — ${postCallCustomer.name}",
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = balSummary,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (bal > 0.005) ext.danger else ext.success
+                            )
+                            postCallCustomer.promisedPayDateMillis?.let { promised ->
+                                Text(
+                                    text = "বর্তমান ওয়াদার তারিখ: ${com.example.util.BengaliFormat.formatCompactDate(promised)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.mutedText
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "নতুন জমা, বাকি বা ওয়াদার তারিখ লিখবেন?",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Button(
+                        onClick = {
+                            val cid = postCallCustomer.id
+                            vm.dismissPostCallPrompt()
+                            navController.navigate(Routes.customerQuickEntry(cid))
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("post_call_quick_entry_btn")
+                    ) {
+                        Icon(Icons.Filled.EditNote, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("দ্রুত এন্ট্রি (জমা / বাকি)")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            val cid = postCallCustomer.id
+                            vm.dismissPostCallPrompt()
+                            postCallDatePickerCustomerId = cid
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("post_call_promised_date_btn")
+                    ) {
+                        Icon(Icons.Outlined.Event, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("ওয়াদার তারিখ সেট / পরিবর্তন")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { vm.dismissPostCallPrompt() },
+                    modifier = Modifier.testTag("post_call_dismiss_btn")
+                ) {
+                    Text("পরে")
+                }
+            }
+        )
+    }
+
+    val datePickerCustomer = remember(postCallDatePickerCustomerId, allCustomersForPrompt) {
+        postCallDatePickerCustomerId?.let { id -> allCustomersForPrompt.firstOrNull { it.id == id } }
+    }
+    if (datePickerCustomer != null) {
+        val dateState = rememberDatePickerState(
+            initialSelectedDateMillis = datePickerCustomer.promisedPayDateMillis
+                ?: (System.currentTimeMillis() + 86_400_000L * 3)
+        )
+        DatePickerDialog(
+            onDismissRequest = { postCallDatePickerCustomerId = null },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.updateCustomerPromisedDate(datePickerCustomer.id, dateState.selectedDateMillis)
+                    postCallDatePickerCustomerId = null
+                }) { Text("সংরক্ষণ") }
+            },
+            dismissButton = {
+                Row {
+                    if (datePickerCustomer.promisedPayDateMillis != null) {
+                        TextButton(onClick = {
+                            vm.updateCustomerPromisedDate(datePickerCustomer.id, null)
+                            postCallDatePickerCustomerId = null
+                        }) { Text("মুছুন") }
+                    }
+                    TextButton(onClick = { postCallDatePickerCustomerId = null }) { Text("বাতিল") }
+                }
+            }
+        ) {
+            DatePicker(state = dateState)
+        }
     }
 }

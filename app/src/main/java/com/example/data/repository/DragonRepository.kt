@@ -1,9 +1,14 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.util.Log
 import androidx.room.withTransaction
 import com.example.data.local.*
+import com.example.data.remote.CloudCollectionSnapshot
 import com.example.data.remote.CloudCollections
 import com.example.data.remote.FirestoreCloudSync
 import com.example.util.BengaliFormat
@@ -18,13 +23,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Calendar
-import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONObject
 
 object UniqueIdGenerator {
     private var lastId = 0L
@@ -53,6 +62,10 @@ class DragonRepository(
     private val purchaseDao = db.purchaseDao()
     private val staffDao = db.staffDao()
     private val noteDao = db.noteAndNotificationDao()
+    private val smartDao = db.smartFeaturesDao()
+    private val pendingSyncDao = db.pendingSyncOpDao()
+    private val connectivityManager =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
     @Volatile
     private var activeUid: String? = null
@@ -63,13 +76,19 @@ class DragonRepository(
     private var writeParentJob: Job? = null
     private var listenersJob: Job? = null
     private var cloudWriteScope: CoroutineScope? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile
     private var lastSyncPrefUpdateAt: Long = 0L
-    private val pendingLocalIds = ConcurrentHashMap<String, ConcurrentHashMap<Long, Long>>()
+    @Volatile
+    private var lastOpTimestamp: Long = 0L
     private val autoAttendanceMutex = Mutex()
     private val syncLifecycleMutex = Mutex()
+    private val flushMutex = Mutex()
 
     val settings: Flow<ShopSettings> = prefs.settingsFlow
+    val pendingSyncCount: Flow<Int> = pendingSyncDao.observeCount()
+    private val _isNetworkOnline = MutableStateFlow(isOnline())
+    val isNetworkOnline: StateFlow<Boolean> = _isNetworkOnline.asStateFlow()
     val customers: Flow<List<CustomerEntity>> = customerDao.observeAll()
     val allLedgerEntries: Flow<List<LedgerEntryEntity>> = ledgerDao.observeAll()
     val suppliers: Flow<List<SupplierEntity>> = supplierDao.observeAll()
@@ -89,22 +108,509 @@ class DragonRepository(
     fun observeLedgerForCustomer(customerId: Long): Flow<List<LedgerEntryEntity>> =
         ledgerDao.observeForCustomer(customerId)
 
-    private fun markLocalPending(collection: String, id: Long) {
-        pendingLocalIds.getOrPut(collection) { ConcurrentHashMap() }[id] = System.currentTimeMillis()
+    suspend fun getPendingSyncCount(): Int = withContext(Dispatchers.IO) {
+        pendingSyncDao.getCountOnce()
     }
 
-    private fun shouldKeepMissingLocal(collection: String, id: Long, remoteIds: Set<Long>): Boolean {
-        if (id in remoteIds) {
-            pendingLocalIds[collection]?.remove(id)
-            return true
+    @Synchronized
+    private fun nextOpTimestamp(): Long {
+        val now = System.currentTimeMillis()
+        lastOpTimestamp = if (now > lastOpTimestamp) now else lastOpTimestamp + 1L
+        return lastOpTimestamp
+    }
+
+    private suspend fun queuePendingUpsert(collection: String, docId: Long) {
+        pendingSyncDao.upsert(
+            PendingSyncOpEntity(
+                collection = collection,
+                docId = docId,
+                operation = SyncOpType.UPSERT,
+                updatedAt = nextOpTimestamp()
+            )
+        )
+    }
+
+    private suspend fun queuePendingDelete(collection: String, docId: Long) {
+        pendingSyncDao.upsert(
+            PendingSyncOpEntity(
+                collection = collection,
+                docId = docId,
+                operation = SyncOpType.DELETE,
+                updatedAt = nextOpTimestamp()
+            )
+        )
+    }
+
+    private fun isOnlineExcluding(excluded: Network? = null): Boolean {
+        val cm = connectivityManager ?: return true
+        val active = cm.activeNetwork
+        if (active != null && active != excluded) {
+            val caps = cm.getNetworkCapabilities(active)
+            if (caps != null &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            ) {
+                return true
+            }
         }
-        val ts = pendingLocalIds[collection]?.get(id) ?: return false
-        return if (System.currentTimeMillis() - ts < 15_000L) {
-            true
-        } else {
-            pendingLocalIds[collection]?.remove(id)
-            false
+        return false
+    }
+
+    private fun refreshOnlineState(excluded: Network? = null): Boolean {
+        val online = isOnlineExcluding(excluded)
+        _isNetworkOnline.value = online
+        return online
+    }
+
+    private fun isOnline(): Boolean {
+        val cm = connectivityManager ?: return true
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun isNetworkError(error: Throwable?): Boolean {
+        if (error == null) return false
+        val fsErr = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        return fsErr?.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+            fsErr?.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
+    }
+
+    private fun triggerSyncFlush() {
+        val uid = activeUid ?: return
+        val writeScope = cloudWriteScope ?: return
+        writeScope.launch {
+            if (activeUid == uid && refreshOnlineState()) {
+                flushPendingSyncOps()
+            }
         }
+    }
+
+    private fun registerNetworkCallbackLocked() {
+        if (networkCallback != null) {
+            refreshOnlineState()
+            return
+        }
+        val cm = connectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val caps = cm.getNetworkCapabilities(network)
+                val validated = caps != null &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (validated) {
+                    _isNetworkOnline.value = true
+                    onNetworkBecameAvailable()
+                } else {
+                    refreshOnlineState()
+                }
+            }
+
+            override fun onLost(network: Network) {
+                refreshOnlineState(excluded = network)
+            }
+
+            override fun onUnavailable() {
+                _isNetworkOnline.value = false
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (validated) {
+                    _isNetworkOnline.value = true
+                    onNetworkBecameAvailable()
+                } else {
+                    refreshOnlineState()
+                }
+            }
+        }
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        }
+        refreshOnlineState()
+    }
+
+    private fun unregisterNetworkCallbackLocked() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
+    }
+
+    private fun onNetworkBecameAvailable() {
+        val uid = activeUid ?: return
+        val writeScope = cloudWriteScope ?: return
+        writeScope.launch {
+            if (activeUid == uid) {
+                flushPendingSyncOps()
+                ensureAutoAttendanceAfterNoon()
+            }
+        }
+    }
+
+    private fun collectionPriority(collection: String): Int = when (collection) {
+        CloudCollections.USER_PROFILE -> 0
+        CloudCollections.CATALOG_TAGS -> 1
+        CloudCollections.PRODUCTS -> 2
+        CloudCollections.CUSTOMERS -> 3
+        CloudCollections.SUPPLIERS -> 4
+        CloudCollections.STAFF -> 5
+        CloudCollections.LEDGER_ENTRIES -> 6
+        CloudCollections.SUPPLIER_TRANSACTIONS -> 7
+        CloudCollections.SALES -> 8
+        CloudCollections.ORDERS -> 9
+        CloudCollections.PURCHASES -> 10
+        CloudCollections.STAFF_ATTENDANCE -> 11
+        CloudCollections.STAFF_ADVANCES -> 12
+        CloudCollections.STAFF_SALARY_PAYMENTS -> 13
+        CloudCollections.NOTES -> 14
+        CloudCollections.NOTIFICATIONS -> 15
+        CloudCollections.MARKET_SCHEDULES -> 16
+        CloudCollections.CASH_CLOSINGS -> 17
+        CloudCollections.STOCK_ADJUSTMENTS -> 18
+        CloudCollections.WAREHOUSE_STOCK -> 19
+        CloudCollections.STOCK_TRANSFERS -> 20
+        CloudCollections.PAYMENT_BREAKDOWNS -> 21
+        CloudCollections.CHEQUE_INSTALLMENTS -> 22
+        CloudCollections.TRASH_ITEMS -> 23
+        CloudCollections.PRODUCT_BUNDLES -> 24
+        CloudCollections.MESSAGE_TEMPLATES -> 25
+        else -> 99
+    }
+
+    suspend fun flushPendingSyncOps(): Boolean = withContext(Dispatchers.IO) {
+        val uid = activeUid ?: return@withContext false
+        if (!isOnline()) return@withContext false
+        flushMutex.withLock {
+            val pending = pendingSyncDao.getAllOnce()
+            if (pending.isEmpty()) return@withLock true
+            val ordered = pending.sortedWith(
+                compareBy<PendingSyncOpEntity> { collectionPriority(it.collection) }
+                    .thenBy { it.updatedAt }
+            )
+            var allSucceeded = true
+            var uploadedCount = 0
+            for (op in ordered) {
+                if (activeUid != uid || !isOnline()) {
+                    allSucceeded = false
+                    break
+                }
+                val outcome: Result<Unit>? = when {
+                    op.collection == CloudCollections.USER_PROFILE -> {
+                        val currentSettings = prefs.getCurrentSettings()
+                        val themePhotoData: String? = if (currentSettings.themePhotoPath.isNullOrBlank()) {
+                            ""
+                        } else {
+                            ImageUtils.encodeThemePhotoToBase64(currentSettings.themePhotoPath).takeIf { it.isNotBlank() }
+                        }
+                        withTimeoutOrNull(15_000L) {
+                            cloudSync.updateUserProfileAllSettings(uid, currentSettings, themePhotoData)
+                        }
+                    }
+                    op.operation == SyncOpType.DELETE -> {
+                        withTimeoutOrNull(15_000L) {
+                            cloudSync.deleteDoc(uid, op.collection, op.docId)
+                        }
+                    }
+                    else -> {
+                        uploadPendingUpsert(uid, op.collection, op.docId)
+                    }
+                }
+                when {
+                    outcome == null -> {
+                        // Timed out — stop flushing for now and retry when connection stabilizes
+                        allSucceeded = false
+                        break
+                    }
+                    outcome.isSuccess -> {
+                        pendingSyncDao.deleteIfUnchanged(op.collection, op.docId, op.updatedAt)
+                        uploadedCount++
+                    }
+                    isNetworkError(outcome.exceptionOrNull()) -> {
+                        allSucceeded = false
+                        break
+                    }
+                    else -> {
+                        Log.w("DragonRepo", "Pending sync failed for ${op.collection}/${op.docId}: ${outcome.exceptionOrNull()?.message}")
+                        allSucceeded = false
+                    }
+                }
+            }
+            if (uploadedCount > 0) {
+                prefs.updateLastSync(System.currentTimeMillis())
+            }
+            allSucceeded
+        }
+    }
+
+    private suspend fun uploadPendingUpsert(uid: String, collection: String, docId: Long): Result<Unit>? {
+        return when (collection) {
+            CloudCollections.CUSTOMERS -> {
+                val c = customerDao.getById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, collection, docId, FirestoreCloudSync.customerCreateMap(c), FirestoreCloudSync.customerUpdateMap(c))
+                }
+            }
+            CloudCollections.LEDGER_ENTRIES -> {
+                val e = ledgerDao.getById(docId) ?: return Result.success(Unit)
+                val photoData = e.photoPath?.takeIf { it.isNotBlank() }
+                    ?.let { ImageUtils.encodeReceiptPhotoToBase64(it) }.orEmpty()
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        collection,
+                        docId,
+                        FirestoreCloudSync.ledgerEntryCreateMap(e, photoData),
+                        FirestoreCloudSync.ledgerEntryUpdateMap(e, photoData)
+                    )
+                }
+            }
+            CloudCollections.SUPPLIERS -> {
+                val s = supplierDao.getById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, collection, docId, FirestoreCloudSync.supplierCreateMap(s), FirestoreCloudSync.supplierUpdateMap(s))
+                }
+            }
+            CloudCollections.SUPPLIER_TRANSACTIONS -> {
+                val tx = supplierDao.getTransactionById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, collection, docId, FirestoreCloudSync.supplierTxCreateMap(tx), FirestoreCloudSync.supplierTxCreateMap(tx))
+                }
+            }
+            CloudCollections.PRODUCTS -> {
+                val raw = productDao.getById(docId) ?: return Result.success(Unit)
+                val prod = if (raw.photoPath.isNotBlank() && raw.photoData.isBlank()) {
+                    val encoded = ImageUtils.encodeProductPhotoToBase64(raw.photoPath)
+                    if (encoded.isNotBlank()) raw.copy(photoData = encoded).also { productDao.update(it) } else raw
+                } else raw
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, collection, docId, FirestoreCloudSync.productCreateMap(prod), FirestoreCloudSync.productUpdateMap(prod))
+                }
+            }
+            CloudCollections.CATALOG_TAGS -> {
+                val tag = productDao.getTagById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.createDoc(uid, collection, docId, FirestoreCloudSync.catalogTagCreateMap(tag))
+                }
+            }
+            CloudCollections.SALES -> {
+                val sale = saleDao.getById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.createDoc(uid, collection, docId, FirestoreCloudSync.saleCreateMap(sale))
+                }
+            }
+            CloudCollections.ORDERS -> {
+                val ord = orderDao.getById(docId) ?: return Result.success(Unit)
+                val map = if (ord.status == "DELIVERED" && ord.deliveredAt != null) {
+                    FirestoreCloudSync.orderDeliveredUpdateMap(ord.deliveredAt)
+                } else {
+                    FirestoreCloudSync.orderDetailsUpdateMap(ord)
+                }
+                withTimeoutOrNull(15_000L) {
+                    val res = cloudSync.updateOrCreateDoc(uid, collection, docId, FirestoreCloudSync.orderCreateMap(ord), map)
+                    if (res.isSuccess && ord.status == "DELIVERED" && ord.deliveredAt != null) {
+                        cloudSync.updateOrCreateDoc(
+                            uid,
+                            collection,
+                            docId,
+                            FirestoreCloudSync.orderCreateMap(ord),
+                            FirestoreCloudSync.orderDetailsUpdateMap(ord)
+                        )
+                    } else res
+                }
+            }
+            CloudCollections.PURCHASES -> {
+                val p = purchaseDao.getById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.createDoc(uid, collection, docId, FirestoreCloudSync.purchaseCreateMap(p))
+                }
+            }
+            CloudCollections.STAFF -> {
+                val st = staffDao.getStaffById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, collection, docId, FirestoreCloudSync.staffCreateMap(st), FirestoreCloudSync.staffUpdateMap(st))
+                }
+            }
+            CloudCollections.STAFF_ATTENDANCE -> {
+                val att = staffDao.getAttendanceById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.createDoc(uid, collection, docId, FirestoreCloudSync.attendanceCreateMap(att))
+                }
+            }
+            CloudCollections.STAFF_ADVANCES -> {
+                val adv = staffDao.getAdvanceById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, collection, docId, FirestoreCloudSync.advanceCreateMap(adv), FirestoreCloudSync.advanceUpdateMap(adv))
+                }
+            }
+            CloudCollections.STAFF_SALARY_PAYMENTS -> {
+                val pay = staffDao.getSalaryPaymentById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, collection, docId, FirestoreCloudSync.salaryPaymentCreateMap(pay), FirestoreCloudSync.salaryPaymentUpdateMap(pay))
+                }
+            }
+            CloudCollections.NOTES -> {
+                val n = noteDao.getNoteById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, collection, docId, FirestoreCloudSync.noteCreateMap(n), FirestoreCloudSync.noteUpdateMap(n))
+                }
+            }
+            CloudCollections.NOTIFICATIONS -> {
+                val n = noteDao.getNotificationById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        collection,
+                        docId,
+                        FirestoreCloudSync.notificationCreateMap(n),
+                        if (n.isRead) FirestoreCloudSync.notificationReadUpdateMap() else FirestoreCloudSync.notificationCreateMap(n)
+                    )
+                }
+            }
+            CloudCollections.MARKET_SCHEDULES -> {
+                val m = smartDao.getMarketScheduleById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        collection,
+                        docId,
+                        FirestoreCloudSync.marketScheduleCreateMap(m),
+                        FirestoreCloudSync.marketScheduleUpdateMap(m)
+                    )
+                }
+            }
+            CloudCollections.CASH_CLOSINGS -> {
+                val c = smartDao.getCashClosingById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        collection,
+                        docId,
+                        FirestoreCloudSync.cashClosingCreateMap(c),
+                        FirestoreCloudSync.cashClosingUpdateMap(c)
+                    )
+                }
+            }
+            CloudCollections.STOCK_ADJUSTMENTS -> {
+                val a = smartDao.getStockAdjustmentById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        collection,
+                        docId,
+                        FirestoreCloudSync.stockAdjustmentCreateMap(a),
+                        FirestoreCloudSync.stockAdjustmentUpdateMap(a)
+                    )
+                }
+            }
+            CloudCollections.WAREHOUSE_STOCK -> {
+                val w = smartDao.getWarehouseStockById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        collection,
+                        docId,
+                        FirestoreCloudSync.warehouseStockCreateMap(w),
+                        FirestoreCloudSync.warehouseStockUpdateMap(w)
+                    )
+                }
+            }
+            CloudCollections.STOCK_TRANSFERS -> {
+                val t = smartDao.getStockTransferById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.createDoc(uid, collection, docId, FirestoreCloudSync.stockTransferCreateMap(t))
+                }
+            }
+            CloudCollections.PAYMENT_BREAKDOWNS -> {
+                val p = smartDao.getPaymentBreakdownById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        collection,
+                        docId,
+                        FirestoreCloudSync.paymentBreakdownCreateMap(p),
+                        FirestoreCloudSync.paymentBreakdownUpdateMap(p)
+                    )
+                }
+            }
+            CloudCollections.CHEQUE_INSTALLMENTS -> {
+                val c = smartDao.getChequeInstallmentById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        collection,
+                        docId,
+                        FirestoreCloudSync.chequeInstallmentCreateMap(c),
+                        FirestoreCloudSync.chequeInstallmentUpdateMap(c)
+                    )
+                }
+            }
+            CloudCollections.TRASH_ITEMS -> {
+                val t = smartDao.getTrashItemById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.createDoc(uid, collection, docId, FirestoreCloudSync.trashItemCreateMap(t))
+                }
+            }
+            CloudCollections.PRODUCT_BUNDLES -> {
+                val b = smartDao.getBundleById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        collection,
+                        docId,
+                        FirestoreCloudSync.productBundleCreateMap(b),
+                        FirestoreCloudSync.productBundleUpdateMap(b)
+                    )
+                }
+            }
+            CloudCollections.MESSAGE_TEMPLATES -> {
+                val m = smartDao.getTemplateById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        collection,
+                        docId,
+                        FirestoreCloudSync.messageTemplateCreateMap(m),
+                        FirestoreCloudSync.messageTemplateUpdateMap(m)
+                    )
+                }
+            }
+            else -> Result.success(Unit)
+        }
+    }
+
+    private suspend fun isLocalDatabaseEmpty(): Boolean = withContext(Dispatchers.IO) {
+        customerDao.getAllOnce().isEmpty() &&
+            ledgerDao.getAllOnce().isEmpty() &&
+            supplierDao.getAllOnce().isEmpty() &&
+            supplierDao.getAllTransactionsOnce().isEmpty() &&
+            productDao.getAllOnce().isEmpty() &&
+            productDao.getAllTagsOnce().isEmpty() &&
+            saleDao.getAllOnce().isEmpty() &&
+            orderDao.getAllOnce().isEmpty() &&
+            purchaseDao.getAllOnce().isEmpty() &&
+            staffDao.getAllStaffOnce().isEmpty() &&
+            staffDao.getAllAttendanceOnce().isEmpty() &&
+            staffDao.getAllAdvancesOnce().isEmpty() &&
+            staffDao.getAllSalaryPaymentsOnce().isEmpty() &&
+            noteDao.getAllNotesOnce().isEmpty() &&
+            smartDao.getAllMarketSchedulesOnce().isEmpty() &&
+            smartDao.getAllCashClosingsOnce().isEmpty() &&
+            smartDao.getAllStockAdjustmentsOnce().isEmpty() &&
+            smartDao.getAllWarehouseStocksOnce().isEmpty() &&
+            smartDao.getAllStockTransfersOnce().isEmpty() &&
+            smartDao.getAllPaymentBreakdownsOnce().isEmpty() &&
+            smartDao.getAllChequeInstallmentsOnce().isEmpty() &&
+            smartDao.getAllTrashItemsOnce().isEmpty() &&
+            smartDao.getAllBundlesOnce().isEmpty() &&
+            smartDao.getAllTemplatesOnce().isEmpty()
     }
 
     suspend fun startCloudSyncForUser(user: FirebaseUser, scope: CoroutineScope) {
@@ -119,7 +625,18 @@ class DragonRepository(
             isForegroundDesired = true
             val uid = user.uid
             if (activeUid == uid && initialSyncCompletedUid == uid && writeParentJob?.isActive == true) {
-                attachListenersLocked(uid, scope)
+                registerNetworkCallbackLocked()
+                if (refreshOnlineState()) {
+                    val needsRestore = prefs.getInitialRestoreDoneUid() != uid && isLocalDatabaseEmpty()
+                    if (needsRestore) {
+                        restoreAllFromCloudOnce(uid, user, onlyWhenLocalEmpty = true)
+                    } else {
+                        if (prefs.getInitialRestoreDoneUid() != uid) {
+                            prefs.setInitialRestoreDoneUid(uid)
+                        }
+                        triggerSyncFlush()
+                    }
+                }
             } else {
                 startCloudSyncForUserLocked(user, scope)
             }
@@ -135,8 +652,17 @@ class DragonRepository(
     private suspend fun startCloudSyncForUserLocked(user: FirebaseUser, scope: CoroutineScope) {
         val uid = user.uid
         if (activeUid == uid && initialSyncCompletedUid == uid && writeParentJob?.isActive == true) {
-            if (isForegroundDesired) {
-                attachListenersLocked(uid, scope)
+            registerNetworkCallbackLocked()
+            if (refreshOnlineState()) {
+                val needsRestore = prefs.getInitialRestoreDoneUid() != uid && isLocalDatabaseEmpty()
+                if (needsRestore) {
+                    restoreAllFromCloudOnce(uid, user, onlyWhenLocalEmpty = true)
+                } else {
+                    if (prefs.getInitialRestoreDoneUid() != uid) {
+                        prefs.setInitialRestoreDoneUid(uid)
+                    }
+                    triggerSyncFlush()
+                }
             }
             return
         }
@@ -147,40 +673,51 @@ class DragonRepository(
         val previousUid = prefs.getLastUserUid()
         if (!previousUid.isNullOrBlank() && previousUid != uid) {
             clearAllTablesInternal()
+            prefs.setInitialRestoreDoneUid(null)
         }
         prefs.setLastUserUid(uid)
-
-        val currentSettings = prefs.getCurrentSettings()
-        val profileOutcome = cloudSync.ensureUserProfile(user, currentSettings).getOrNull()
-        if (profileOutcome != null) {
-            if (profileOutcome.profileCreatedInCloud && previousUid.isNullOrBlank()) {
-                // First time linking a pre-auth local device (if any rows exist)
-                pushAllLocalDataToCloud(uid)
-            } else if (!profileOutcome.profileCreatedInCloud) {
-                val p = profileOutcome.profile
-                prefs.updateShopProfile(p.shopName, p.shopPhone, p.shopAddress)
-                prefs.setDarkMode(p.darkMode)
-                prefs.updateThemeCloudConfig(
-                    primaryHex = p.themePrimaryHex,
-                    secondaryHex = p.themeSecondaryHex,
-                    accentHex = p.themeAccentHex,
-                    bgHex = p.themeBgHex,
-                    photoOpacity = p.themePhotoOpacity,
-                    photoTarget = p.themePhotoTarget
-                )
-            }
-        }
-        prefs.setZeroStateApplied(true)
-        prefs.updateLastSync(System.currentTimeMillis())
 
         val wJob = SupervisorJob(scope.coroutineContext[Job])
         writeParentJob = wJob
         cloudWriteScope = CoroutineScope(wJob + Dispatchers.IO)
         initialSyncCompletedUid = uid
+        registerNetworkCallbackLocked()
 
-        if (isForegroundDesired && activeUid == uid) {
-            attachListenersLocked(uid, scope)
+        val onlineNow = refreshOnlineState()
+        val localEmpty = isLocalDatabaseEmpty()
+        val restoredAlready = prefs.getInitialRestoreDoneUid() == uid
+
+        if (onlineNow) {
+            // 1. Always push any offline edits queued on this device FIRST.
+            flushPendingSyncOps()
+
+            if (!restoredAlready && localEmpty) {
+                // Fresh install (empty local DB & first sign-in): restore old backup ONCE.
+                restoreAllFromCloudOnce(uid, user, onlyWhenLocalEmpty = true)
+            } else {
+                // Existing local data: strict Backup-Only mode! NEVER overwrite/delete local data.
+                val firstSwitchToBackupOnly = !restoredAlready
+                prefs.setInitialRestoreDoneUid(uid)
+
+                val currentSettings = prefs.getCurrentSettings()
+                val profileOutcome = withTimeoutOrNull(8_000L) {
+                    cloudSync.ensureUserProfile(user, currentSettings).getOrNull()
+                }
+                if (profileOutcome != null && profileOutcome.profileCreatedInCloud) {
+                    pushAllLocalDataToCloud(uid)
+                } else if (firstSwitchToBackupOnly && !localEmpty) {
+                    // Protect any offline records created on an older app version by backing them up.
+                    backupAllLocalToCloudSafe(uid)
+                }
+            }
+        } else if (!localEmpty && !restoredAlready) {
+            // User already has local data offline -> lock into Backup-Only immediately so coming online never overwrites it.
+            prefs.setInitialRestoreDoneUid(uid)
         }
+
+        prefs.setZeroStateApplied(true)
+        // Intentionally do NOT attach destructive Firestore snapshot listeners!
+        // Cloud sync runs strictly in Backup-Only (upload) mode after fresh-install restore.
     }
 
     private fun attachListenersLocked(uid: String, scope: CoroutineScope) {
@@ -195,65 +732,79 @@ class DragonRepository(
             cloudSync.observeUserProfile(uid)
                 .catch { error -> logStreamError("profile", error) }
                 .collect { profile ->
-                    if (profile != null) {
-                        prefs.updateShopProfile(profile.shopName, profile.shopPhone, profile.shopAddress)
-                        prefs.setDarkMode(profile.darkMode)
-                        prefs.updateThemeCloudConfig(
+                    if (profile != null && pendingSyncDao.getOp(CloudCollections.USER_PROFILE, 0L) == null) {
+                        val restoredThemePath = if (profile.themePhotoData.isNotBlank()) {
+                            ImageUtils.restoreThemePhotoFromBase64(appContext, profile.themePhotoData)
+                                .takeIf { it.isNotBlank() }
+                        } else null
+                        prefs.applyAllCloudSettings(
+                            shopName = profile.shopName,
+                            shopPhone = profile.shopPhone,
+                            shopAddress = profile.shopAddress,
+                            darkMode = profile.darkMode,
                             primaryHex = profile.themePrimaryHex,
                             secondaryHex = profile.themeSecondaryHex,
                             accentHex = profile.themeAccentHex,
                             bgHex = profile.themeBgHex,
                             photoOpacity = profile.themePhotoOpacity,
-                            photoTarget = profile.themePhotoTarget
+                            photoTarget = profile.themePhotoTarget,
+                            appLanguage = profile.appLanguage,
+                            appLockEnabled = profile.appLockEnabled,
+                            appLockPinHash = profile.appLockPinHash,
+                            appLockBiometricEnabled = profile.appLockBiometricEnabled,
+                            reminderNotificationsEnabled = profile.reminderNotificationsEnabled,
+                            pinnedProductIdsCsv = profile.pinnedProductIdsCsv,
+                            customModuleOrderCsv = profile.customModuleOrderCsv,
+                            restoredThemePhotoPath = restoredThemePath
                         )
                     }
                 }
         }
 
-        launchCollectionSync(syncScope, uid, CloudCollections.CUSTOMERS) { docs ->
-            reconcileCustomers(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.CUSTOMERS) { snap ->
+            reconcileCustomers(snap.docs, snap.isFromCache)
         }
-        launchCollectionSync(syncScope, uid, CloudCollections.LEDGER_ENTRIES) { docs ->
-            reconcileLedgerEntries(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.LEDGER_ENTRIES) { snap ->
+            reconcileLedgerEntries(snap.docs, snap.isFromCache)
         }
-        launchCollectionSync(syncScope, uid, CloudCollections.SUPPLIERS) { docs ->
-            reconcileSuppliers(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.SUPPLIERS) { snap ->
+            reconcileSuppliers(snap.docs, snap.isFromCache)
         }
-        launchCollectionSync(syncScope, uid, CloudCollections.SUPPLIER_TRANSACTIONS) { docs ->
-            reconcileSupplierTransactions(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.SUPPLIER_TRANSACTIONS) { snap ->
+            reconcileSupplierTransactions(snap.docs, snap.isFromCache)
         }
-        launchCollectionSync(syncScope, uid, CloudCollections.PRODUCTS) { docs ->
-            reconcileProducts(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.PRODUCTS) { snap ->
+            reconcileProducts(snap.docs, snap.isFromCache)
         }
-        launchCollectionSync(syncScope, uid, CloudCollections.CATALOG_TAGS) { docs ->
-            reconcileCatalogTags(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.CATALOG_TAGS) { snap ->
+            reconcileCatalogTags(snap.docs, snap.isFromCache)
         }
-        launchCollectionSync(syncScope, uid, CloudCollections.SALES) { docs ->
-            reconcileSales(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.SALES) { snap ->
+            reconcileSales(snap.docs, snap.isFromCache)
         }
-        launchCollectionSync(syncScope, uid, CloudCollections.ORDERS) { docs ->
-            reconcileOrders(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.ORDERS) { snap ->
+            reconcileOrders(snap.docs, snap.isFromCache)
         }
-        launchCollectionSync(syncScope, uid, CloudCollections.PURCHASES) { docs ->
-            reconcilePurchases(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.PURCHASES) { snap ->
+            reconcilePurchases(snap.docs, snap.isFromCache)
         }
-        launchCollectionSync(syncScope, uid, CloudCollections.STAFF) { docs ->
-            reconcileStaff(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.STAFF) { snap ->
+            reconcileStaff(snap.docs, snap.isFromCache)
         }
-        launchCollectionSync(syncScope, uid, CloudCollections.STAFF_ATTENDANCE) { docs ->
-            reconcileAttendance(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.STAFF_ATTENDANCE) { snap ->
+            reconcileAttendance(snap.docs, snap.isFromCache)
         }
-        launchCollectionSync(syncScope, uid, CloudCollections.STAFF_ADVANCES) { docs ->
-            reconcileAdvances(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.STAFF_ADVANCES) { snap ->
+            reconcileAdvances(snap.docs, snap.isFromCache)
         }
-        launchCollectionSync(syncScope, uid, CloudCollections.STAFF_SALARY_PAYMENTS) { docs ->
-            reconcileSalaryPayments(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.STAFF_SALARY_PAYMENTS) { snap ->
+            reconcileSalaryPayments(snap.docs, snap.isFromCache)
         }
-        launchCollectionSync(syncScope, uid, CloudCollections.NOTES) { docs ->
-            reconcileNotes(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.NOTES) { snap ->
+            reconcileNotes(snap.docs, snap.isFromCache)
         }
-        launchCollectionSync(syncScope, uid, CloudCollections.NOTIFICATIONS) { docs ->
-            reconcileNotifications(docs)
+        launchCollectionSync(syncScope, uid, CloudCollections.NOTIFICATIONS) { snap ->
+            reconcileNotifications(snap.docs, snap.isFromCache)
         }
     }
 
@@ -261,29 +812,21 @@ class DragonRepository(
         scope: CoroutineScope,
         uid: String,
         collection: String,
-        reconcile: suspend (List<DocumentSnapshot>) -> Unit
+        reconcile: suspend (CloudCollectionSnapshot) -> Unit
     ) {
         scope.launch(Dispatchers.IO) {
             cloudSync.observeSubcollection(uid, collection)
                 .catch { error -> logStreamError(collection, error) }
-                .collect { docs ->
-                    reconcile(docs)
-                    val now = System.currentTimeMillis()
-                    if (now - lastSyncPrefUpdateAt >= 3_000L) {
-                        lastSyncPrefUpdateAt = now
-                        prefs.updateLastSync(now)
+                .collect { snap ->
+                    reconcile(snap)
+                    if (!snap.isFromCache) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastSyncPrefUpdateAt >= 3_000L) {
+                            lastSyncPrefUpdateAt = now
+                            prefs.updateLastSync(now)
+                        }
                     }
                 }
-        }
-    }
-
-    private inline fun enqueueCloudWrite(crossinline block: suspend (String) -> Unit) {
-        val uid = activeUid ?: return
-        val writeScope = cloudWriteScope ?: return
-        writeScope.launch {
-            if (activeUid == uid) {
-                runCatching { block(uid) }
-            }
         }
     }
 
@@ -296,6 +839,7 @@ class DragonRepository(
     }
 
     private fun stopCloudSyncInternal() {
+        unregisterNetworkCallbackLocked()
         listenersJob?.cancel()
         listenersJob = null
         writeParentJob?.cancel()
@@ -303,7 +847,6 @@ class DragonRepository(
         cloudWriteScope = null
         initialSyncCompletedUid = null
         cloudSync.clearSessionCache()
-        pendingLocalIds.clear()
     }
 
     fun stopCloudSync() {
@@ -315,21 +858,27 @@ class DragonRepository(
         stopCloudSync()
         activeUid = null
         prefs.setLastUserUid(null)
+        prefs.setInitialRestoreDoneUid(null)
+        prefs.clearAutoAttendanceClearedKeys()
         clearAllTablesInternal()
     }
 
     suspend fun setAppLanguage(lang: String) {
         prefs.setAppLanguage(lang)
+        queuePendingUpsert(CloudCollections.USER_PROFILE, 0L)
+        triggerSyncFlush()
     }
 
     suspend fun setDarkMode(enabled: Boolean) {
         prefs.setDarkMode(enabled)
-        enqueueCloudWrite { uid -> cloudSync.updateDarkMode(uid, enabled) }
+        queuePendingUpsert(CloudCollections.USER_PROFILE, 0L)
+        triggerSyncFlush()
     }
 
     suspend fun updateShopProfile(name: String, phone: String, address: String) {
         prefs.updateShopProfile(name, phone, address)
-        enqueueCloudWrite { uid -> cloudSync.updateShopProfile(uid, name, phone, address) }
+        queuePendingUpsert(CloudCollections.USER_PROFILE, 0L)
+        triggerSyncFlush()
     }
 
     suspend fun updateThemeColors(
@@ -339,18 +888,8 @@ class DragonRepository(
         bgHex: String
     ) {
         prefs.updateThemeColors(primaryHex, secondaryHex, accentHex, bgHex)
-        val latest = prefs.getCurrentSettings()
-        enqueueCloudWrite { uid ->
-            cloudSync.updateThemeSettings(
-                uid = uid,
-                primaryHex = primaryHex,
-                secondaryHex = secondaryHex,
-                accentHex = accentHex,
-                bgHex = bgHex,
-                photoOpacity = latest.themePhotoOpacity,
-                photoTarget = latest.themePhotoTarget
-            )
-        }
+        queuePendingUpsert(CloudCollections.USER_PROFILE, 0L)
+        triggerSyncFlush()
     }
 
     suspend fun updateThemePhotoConfig(
@@ -359,34 +898,14 @@ class DragonRepository(
         target: String
     ) {
         prefs.updateThemePhotoConfig(photoPath, opacity, target)
-        val latest = prefs.getCurrentSettings()
-        enqueueCloudWrite { uid ->
-            cloudSync.updateThemeSettings(
-                uid = uid,
-                primaryHex = latest.themePrimaryHex,
-                secondaryHex = latest.themeSecondaryHex,
-                accentHex = latest.themeAccentHex,
-                bgHex = latest.themeBgHex,
-                photoOpacity = latest.themePhotoOpacity,
-                photoTarget = latest.themePhotoTarget
-            )
-        }
+        queuePendingUpsert(CloudCollections.USER_PROFILE, 0L)
+        triggerSyncFlush()
     }
 
     suspend fun resetThemeToDefault() {
         prefs.resetThemeToDefault()
-        enqueueCloudWrite { uid ->
-            cloudSync.updateDarkMode(uid, false)
-            cloudSync.updateThemeSettings(
-                uid = uid,
-                primaryHex = ThemeDefaults.PRIMARY_HEX,
-                secondaryHex = ThemeDefaults.SECONDARY_HEX,
-                accentHex = ThemeDefaults.ACCENT_HEX,
-                bgHex = ThemeDefaults.BG_HEX,
-                photoOpacity = ThemeDefaults.PHOTO_OPACITY,
-                photoTarget = ThemeDefaults.PHOTO_TARGET
-            )
-        }
+        queuePendingUpsert(CloudCollections.USER_PROFILE, 0L)
+        triggerSyncFlush()
     }
 
     suspend fun resetDemoData() {
@@ -413,64 +932,568 @@ class DragonRepository(
             staffDao.clearStaff()
             noteDao.clearNotes()
             noteDao.clearNotifications()
+            smartDao.clearAllMarketSchedules()
+            smartDao.clearAllCashClosings()
+            smartDao.clearAllStockAdjustments()
+            smartDao.clearAllWarehouseStocks()
+            smartDao.clearAllStockTransfers()
+            smartDao.clearAllPaymentBreakdowns()
+            smartDao.clearAllChequeInstallments()
+            smartDao.clearAllTrash()
+            smartDao.clearAllBundles()
+            smartDao.clearAllTemplates()
+            pendingSyncDao.clearAll()
         }
     }
 
-    suspend fun syncAllData(): Boolean {
-        val uid = activeUid ?: return false
+    /**
+     * Strict Backup-Only sync:
+     * Uploads all pending offline changes and ensures every local record is safely backed up
+     * to the cloud WITHOUT ever pulling, replacing, or deleting local data.
+     */
+    suspend fun syncAllData(): Boolean = withContext(Dispatchers.IO) {
+        val uid = activeUid ?: return@withContext false
+        if (!refreshOnlineState()) return@withContext false
+
+        val flushedAll = flushPendingSyncOps()
+        val backedUpAll = backupAllLocalToCloudSafe(uid)
+        val remaining = pendingSyncDao.getCountOnce()
+        val allSuccess = flushedAll && backedUpAll && remaining == 0
+        if (allSuccess) {
+            prefs.updateLastSync(System.currentTimeMillis())
+        }
+        allSuccess
+    }
+
+    /**
+     * Explicit cloud restore: called automatically ONLY on a fresh install (empty local DB),
+     * or manually when the user explicitly confirms restoring old cloud backup data.
+     */
+    suspend fun restoreFromCloudManually(user: FirebaseUser): Boolean = withContext(Dispatchers.IO) {
+        val uid = activeUid ?: user.uid
+        if (!refreshOnlineState()) return@withContext false
+        restoreAllFromCloudOnce(uid, user, onlyWhenLocalEmpty = false)
+    }
+
+    private suspend fun restoreAllFromCloudOnce(
+        uid: String,
+        user: FirebaseUser,
+        onlyWhenLocalEmpty: Boolean
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (onlyWhenLocalEmpty && !isLocalDatabaseEmpty()) {
+            prefs.setInitialRestoreDoneUid(uid)
+            return@withContext true
+        }
+        if (!refreshOnlineState()) return@withContext false
+
+        val currentSettings = prefs.getCurrentSettings()
+        val profileOutcome = withTimeoutOrNull(10_000L) {
+            cloudSync.ensureUserProfile(user, currentSettings).getOrNull()
+        }
+        if (profileOutcome != null &&
+            !profileOutcome.profileCreatedInCloud &&
+            pendingSyncDao.getOp(CloudCollections.USER_PROFILE, 0L) == null
+        ) {
+            val p = profileOutcome.profile
+            val restoredThemePath = if (p.themePhotoData.isNotBlank()) {
+                ImageUtils.restoreThemePhotoFromBase64(appContext, p.themePhotoData)
+                    .takeIf { it.isNotBlank() }
+            } else null
+            prefs.applyAllCloudSettings(
+                shopName = p.shopName,
+                shopPhone = p.shopPhone,
+                shopAddress = p.shopAddress,
+                darkMode = p.darkMode,
+                primaryHex = p.themePrimaryHex,
+                secondaryHex = p.themeSecondaryHex,
+                accentHex = p.themeAccentHex,
+                bgHex = p.themeBgHex,
+                photoOpacity = p.themePhotoOpacity,
+                photoTarget = p.themePhotoTarget,
+                appLanguage = p.appLanguage,
+                appLockEnabled = p.appLockEnabled,
+                appLockPinHash = p.appLockPinHash,
+                appLockBiometricEnabled = p.appLockBiometricEnabled,
+                reminderNotificationsEnabled = p.reminderNotificationsEnabled,
+                pinnedProductIdsCsv = p.pinnedProductIdsCsv,
+                customModuleOrderCsv = p.customModuleOrderCsv,
+                restoredThemePhotoPath = restoredThemePath
+            )
+        }
+
+        if (profileOutcome?.profileCreatedInCloud == true) {
+            prefs.setInitialRestoreDoneUid(uid)
+            prefs.updateLastSync(System.currentTimeMillis())
+            return@withContext true
+        }
+
         var allServerSuccess = true
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.CUSTOMERS)
-            .onSuccess { reconcileCustomers(it) }
+            .onSuccess { reconcileCustomers(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.LEDGER_ENTRIES)
-            .onSuccess { reconcileLedgerEntries(it) }
+            .onSuccess { reconcileLedgerEntries(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.SUPPLIERS)
-            .onSuccess { reconcileSuppliers(it) }
+            .onSuccess { reconcileSuppliers(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.SUPPLIER_TRANSACTIONS)
-            .onSuccess { reconcileSupplierTransactions(it) }
+            .onSuccess { reconcileSupplierTransactions(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.PRODUCTS)
-            .onSuccess { reconcileProducts(it) }
+            .onSuccess { reconcileProducts(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.CATALOG_TAGS)
-            .onSuccess { reconcileCatalogTags(it) }
+            .onSuccess { reconcileCatalogTags(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.SALES)
-            .onSuccess { reconcileSales(it) }
+            .onSuccess { reconcileSales(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.ORDERS)
-            .onSuccess { reconcileOrders(it) }
+            .onSuccess { reconcileOrders(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.PURCHASES)
-            .onSuccess { reconcilePurchases(it) }
+            .onSuccess { reconcilePurchases(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.STAFF)
-            .onSuccess { reconcileStaff(it) }
+            .onSuccess { reconcileStaff(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.STAFF_ATTENDANCE)
-            .onSuccess { reconcileAttendance(it) }
+            .onSuccess { reconcileAttendance(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.STAFF_ADVANCES)
-            .onSuccess { reconcileAdvances(it) }
+            .onSuccess { reconcileAdvances(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.STAFF_SALARY_PAYMENTS)
-            .onSuccess { reconcileSalaryPayments(it) }
+            .onSuccess { reconcileSalaryPayments(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.NOTES)
-            .onSuccess { reconcileNotes(it) }
+            .onSuccess { reconcileNotes(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.NOTIFICATIONS)
-            .onSuccess { reconcileNotifications(it) }
+            .onSuccess { reconcileNotifications(it, isFromCache = onlyWhenLocalEmpty) }
+            .onFailure { allServerSuccess = false }
+        cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.MARKET_SCHEDULES)
+            .onSuccess { reconcileMarketSchedules(it, isFromCache = onlyWhenLocalEmpty) }
+            .onFailure { allServerSuccess = false }
+        cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.CASH_CLOSINGS)
+            .onSuccess { reconcileCashClosings(it, isFromCache = onlyWhenLocalEmpty) }
+            .onFailure { allServerSuccess = false }
+        cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.STOCK_ADJUSTMENTS)
+            .onSuccess { reconcileStockAdjustments(it, isFromCache = onlyWhenLocalEmpty) }
+            .onFailure { allServerSuccess = false }
+        cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.WAREHOUSE_STOCK)
+            .onSuccess { reconcileWarehouseStock(it, isFromCache = onlyWhenLocalEmpty) }
+            .onFailure { allServerSuccess = false }
+        cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.STOCK_TRANSFERS)
+            .onSuccess { reconcileStockTransfers(it, isFromCache = onlyWhenLocalEmpty) }
+            .onFailure { allServerSuccess = false }
+        cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.PAYMENT_BREAKDOWNS)
+            .onSuccess { reconcilePaymentBreakdowns(it, isFromCache = onlyWhenLocalEmpty) }
+            .onFailure { allServerSuccess = false }
+        cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.CHEQUE_INSTALLMENTS)
+            .onSuccess { reconcileChequeInstallments(it, isFromCache = onlyWhenLocalEmpty) }
+            .onFailure { allServerSuccess = false }
+        cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.TRASH_ITEMS)
+            .onSuccess { reconcileTrashItems(it, isFromCache = onlyWhenLocalEmpty) }
+            .onFailure { allServerSuccess = false }
+        cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.PRODUCT_BUNDLES)
+            .onSuccess { reconcileProductBundles(it, isFromCache = onlyWhenLocalEmpty) }
+            .onFailure { allServerSuccess = false }
+        cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.MESSAGE_TEMPLATES)
+            .onSuccess { reconcileMessageTemplates(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
 
-        val allCustomers = customerDao.getAllOnce()
-        for (c in allCustomers) {
-            recalculateCustomerBalance(c.id, syncToCloud = allServerSuccess)
+        if (allServerSuccess) {
+            prefs.setInitialRestoreDoneUid(uid)
+            prefs.updateLastSync(System.currentTimeMillis())
         }
-        prefs.updateLastSync(System.currentTimeMillis())
-        return allServerSuccess
+        allServerSuccess
+    }
+
+    /**
+     * Push-only full backup of every current local entity to Firestore using updateOrCreateDoc.
+     * Skips docs that have a pending local DELETE so deleted records are never resurrected.
+     */
+    private suspend fun backupAllLocalToCloudSafe(uid: String): Boolean {
+        if (!refreshOnlineState()) return false
+        var allOk = true
+
+        suspend fun uploadOne(collection: String, docId: Long, result: Result<Unit>?) {
+            when {
+                result == null -> allOk = false
+                result.isFailure -> allOk = false
+            }
+        }
+
+        val currentSettings = prefs.getCurrentSettings()
+        val themePhotoData: String? = if (currentSettings.themePhotoPath.isNullOrBlank()) {
+            ""
+        } else {
+            ImageUtils.encodeThemePhotoToBase64(currentSettings.themePhotoPath).takeIf { it.isNotBlank() }
+        }
+        uploadOne(
+            CloudCollections.USER_PROFILE,
+            0L,
+            withTimeoutOrNull(15_000L) { cloudSync.updateUserProfileAllSettings(uid, currentSettings, themePhotoData) }
+        )
+
+        val pendingDeletesByCollection = pendingSyncDao.getAllOnce()
+            .filter { it.operation == SyncOpType.DELETE }
+            .groupBy({ it.collection }, { it.docId })
+            .mapValues { (_, ids) -> ids.toSet() }
+
+        fun isPendingDelete(col: String, id: Long): Boolean =
+            pendingDeletesByCollection[col]?.contains(id) == true
+
+        for (c in customerDao.getAllOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.CUSTOMERS, c.id)) continue
+            uploadOne(
+                CloudCollections.CUSTOMERS,
+                c.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, CloudCollections.CUSTOMERS, c.id, FirestoreCloudSync.customerCreateMap(c), FirestoreCloudSync.customerUpdateMap(c))
+                }
+            )
+        }
+        for (l in ledgerDao.getAllOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.LEDGER_ENTRIES, l.id)) continue
+            val photoData = l.photoPath?.takeIf { it.isNotBlank() }
+                ?.let { ImageUtils.encodeReceiptPhotoToBase64(it) }.orEmpty()
+            uploadOne(
+                CloudCollections.LEDGER_ENTRIES,
+                l.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        CloudCollections.LEDGER_ENTRIES,
+                        l.id,
+                        FirestoreCloudSync.ledgerEntryCreateMap(l, photoData),
+                        FirestoreCloudSync.ledgerEntryUpdateMap(l, photoData)
+                    )
+                }
+            )
+        }
+        for (sup in supplierDao.getAllOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.SUPPLIERS, sup.id)) continue
+            uploadOne(
+                CloudCollections.SUPPLIERS,
+                sup.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, CloudCollections.SUPPLIERS, sup.id, FirestoreCloudSync.supplierCreateMap(sup), FirestoreCloudSync.supplierUpdateMap(sup))
+                }
+            )
+        }
+        for (tx in supplierDao.getAllTransactionsOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.SUPPLIER_TRANSACTIONS, tx.id)) continue
+            uploadOne(
+                CloudCollections.SUPPLIER_TRANSACTIONS,
+                tx.id,
+                uploadPendingUpsert(uid, CloudCollections.SUPPLIER_TRANSACTIONS, tx.id)
+            )
+        }
+        for (prod in productDao.getAllOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.PRODUCTS, prod.id)) continue
+            val withPhotoData = if (prod.photoPath.isNotBlank() && prod.photoData.isBlank()) {
+                val encoded = ImageUtils.encodeProductPhotoToBase64(prod.photoPath)
+                if (encoded.isNotBlank()) prod.copy(photoData = encoded).also { productDao.update(it) } else prod
+            } else {
+                prod
+            }
+            uploadOne(
+                CloudCollections.PRODUCTS,
+                withPhotoData.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, CloudCollections.PRODUCTS, withPhotoData.id, FirestoreCloudSync.productCreateMap(withPhotoData), FirestoreCloudSync.productUpdateMap(withPhotoData))
+                }
+            )
+        }
+        for (tag in productDao.getAllTagsOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.CATALOG_TAGS, tag.id)) continue
+            uploadOne(
+                CloudCollections.CATALOG_TAGS,
+                tag.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.createDocIfMissing(uid, CloudCollections.CATALOG_TAGS, tag.id, FirestoreCloudSync.catalogTagCreateMap(tag))
+                }
+            )
+        }
+        for (sale in saleDao.getAllOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.SALES, sale.id)) continue
+            uploadOne(
+                CloudCollections.SALES,
+                sale.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.createDocIfMissing(uid, CloudCollections.SALES, sale.id, FirestoreCloudSync.saleCreateMap(sale))
+                }
+            )
+        }
+        for (order in orderDao.getAllOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.ORDERS, order.id)) continue
+            uploadOne(
+                CloudCollections.ORDERS,
+                order.id,
+                uploadPendingUpsert(uid, CloudCollections.ORDERS, order.id)
+            )
+        }
+        for (p in purchaseDao.getAllOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.PURCHASES, p.id)) continue
+            uploadOne(
+                CloudCollections.PURCHASES,
+                p.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.createDocIfMissing(uid, CloudCollections.PURCHASES, p.id, FirestoreCloudSync.purchaseCreateMap(p))
+                }
+            )
+        }
+        for (st in staffDao.getAllStaffOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.STAFF, st.id)) continue
+            uploadOne(
+                CloudCollections.STAFF,
+                st.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, CloudCollections.STAFF, st.id, FirestoreCloudSync.staffCreateMap(st), FirestoreCloudSync.staffUpdateMap(st))
+                }
+            )
+        }
+        for (att in staffDao.getAllAttendanceOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.STAFF_ATTENDANCE, att.id)) continue
+            uploadOne(
+                CloudCollections.STAFF_ATTENDANCE,
+                att.id,
+                uploadPendingUpsert(uid, CloudCollections.STAFF_ATTENDANCE, att.id)
+            )
+        }
+        for (adv in staffDao.getAllAdvancesOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.STAFF_ADVANCES, adv.id)) continue
+            uploadOne(
+                CloudCollections.STAFF_ADVANCES,
+                adv.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, CloudCollections.STAFF_ADVANCES, adv.id, FirestoreCloudSync.advanceCreateMap(adv), FirestoreCloudSync.advanceUpdateMap(adv))
+                }
+            )
+        }
+        for (pay in staffDao.getAllSalaryPaymentsOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.STAFF_SALARY_PAYMENTS, pay.id)) continue
+            uploadOne(
+                CloudCollections.STAFF_SALARY_PAYMENTS,
+                pay.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, CloudCollections.STAFF_SALARY_PAYMENTS, pay.id, FirestoreCloudSync.salaryPaymentCreateMap(pay), FirestoreCloudSync.salaryPaymentUpdateMap(pay))
+                }
+            )
+        }
+        for (n in noteDao.getAllNotesOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.NOTES, n.id)) continue
+            uploadOne(
+                CloudCollections.NOTES,
+                n.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(uid, CloudCollections.NOTES, n.id, FirestoreCloudSync.noteCreateMap(n), FirestoreCloudSync.noteUpdateMap(n))
+                }
+            )
+        }
+        for (n in noteDao.getAllNotificationsOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.NOTIFICATIONS, n.id)) continue
+            uploadOne(
+                CloudCollections.NOTIFICATIONS,
+                n.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        CloudCollections.NOTIFICATIONS,
+                        n.id,
+                        FirestoreCloudSync.notificationCreateMap(n),
+                        if (n.isRead) FirestoreCloudSync.notificationReadUpdateMap() else FirestoreCloudSync.notificationCreateMap(n)
+                    )
+                }
+            )
+        }
+        for (m in smartDao.getAllMarketSchedulesOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.MARKET_SCHEDULES, m.id)) continue
+            uploadOne(
+                CloudCollections.MARKET_SCHEDULES,
+                m.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        CloudCollections.MARKET_SCHEDULES,
+                        m.id,
+                        FirestoreCloudSync.marketScheduleCreateMap(m),
+                        FirestoreCloudSync.marketScheduleUpdateMap(m)
+                    )
+                }
+            )
+        }
+        for (c in smartDao.getAllCashClosingsOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.CASH_CLOSINGS, c.id)) continue
+            uploadOne(
+                CloudCollections.CASH_CLOSINGS,
+                c.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        CloudCollections.CASH_CLOSINGS,
+                        c.id,
+                        FirestoreCloudSync.cashClosingCreateMap(c),
+                        FirestoreCloudSync.cashClosingUpdateMap(c)
+                    )
+                }
+            )
+        }
+        for (a in smartDao.getAllStockAdjustmentsOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.STOCK_ADJUSTMENTS, a.id)) continue
+            uploadOne(
+                CloudCollections.STOCK_ADJUSTMENTS,
+                a.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        CloudCollections.STOCK_ADJUSTMENTS,
+                        a.id,
+                        FirestoreCloudSync.stockAdjustmentCreateMap(a),
+                        FirestoreCloudSync.stockAdjustmentUpdateMap(a)
+                    )
+                }
+            )
+        }
+        for (w in smartDao.getAllWarehouseStocksOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.WAREHOUSE_STOCK, w.id)) continue
+            uploadOne(
+                CloudCollections.WAREHOUSE_STOCK,
+                w.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        CloudCollections.WAREHOUSE_STOCK,
+                        w.id,
+                        FirestoreCloudSync.warehouseStockCreateMap(w),
+                        FirestoreCloudSync.warehouseStockUpdateMap(w)
+                    )
+                }
+            )
+        }
+        for (t in smartDao.getAllStockTransfersOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.STOCK_TRANSFERS, t.id)) continue
+            uploadOne(
+                CloudCollections.STOCK_TRANSFERS,
+                t.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.createDocIfMissing(
+                        uid,
+                        CloudCollections.STOCK_TRANSFERS,
+                        t.id,
+                        FirestoreCloudSync.stockTransferCreateMap(t)
+                    )
+                }
+            )
+        }
+        for (p in smartDao.getAllPaymentBreakdownsOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.PAYMENT_BREAKDOWNS, p.id)) continue
+            uploadOne(
+                CloudCollections.PAYMENT_BREAKDOWNS,
+                p.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        CloudCollections.PAYMENT_BREAKDOWNS,
+                        p.id,
+                        FirestoreCloudSync.paymentBreakdownCreateMap(p),
+                        FirestoreCloudSync.paymentBreakdownUpdateMap(p)
+                    )
+                }
+            )
+        }
+        for (c in smartDao.getAllChequeInstallmentsOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.CHEQUE_INSTALLMENTS, c.id)) continue
+            uploadOne(
+                CloudCollections.CHEQUE_INSTALLMENTS,
+                c.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        CloudCollections.CHEQUE_INSTALLMENTS,
+                        c.id,
+                        FirestoreCloudSync.chequeInstallmentCreateMap(c),
+                        FirestoreCloudSync.chequeInstallmentUpdateMap(c)
+                    )
+                }
+            )
+        }
+        for (t in smartDao.getAllTrashItemsOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.TRASH_ITEMS, t.id)) continue
+            uploadOne(
+                CloudCollections.TRASH_ITEMS,
+                t.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.createDocIfMissing(
+                        uid,
+                        CloudCollections.TRASH_ITEMS,
+                        t.id,
+                        FirestoreCloudSync.trashItemCreateMap(t)
+                    )
+                }
+            )
+        }
+        for (b in smartDao.getAllBundlesOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.PRODUCT_BUNDLES, b.id)) continue
+            uploadOne(
+                CloudCollections.PRODUCT_BUNDLES,
+                b.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        CloudCollections.PRODUCT_BUNDLES,
+                        b.id,
+                        FirestoreCloudSync.productBundleCreateMap(b),
+                        FirestoreCloudSync.productBundleUpdateMap(b)
+                    )
+                }
+            )
+        }
+        for (m in smartDao.getAllTemplatesOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.MESSAGE_TEMPLATES, m.id)) continue
+            uploadOne(
+                CloudCollections.MESSAGE_TEMPLATES,
+                m.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        CloudCollections.MESSAGE_TEMPLATES,
+                        m.id,
+                        FirestoreCloudSync.messageTemplateCreateMap(m),
+                        FirestoreCloudSync.messageTemplateUpdateMap(m)
+                    )
+                }
+            )
+        }
+        return allOk
     }
 
     private suspend fun pushAllLocalDataToCloud(uid: String) {
@@ -478,7 +1501,9 @@ class DragonRepository(
             cloudSync.createDoc(uid, CloudCollections.CUSTOMERS, it.id, FirestoreCloudSync.customerCreateMap(it))
         }
         ledgerDao.getAllOnce().forEach {
-            cloudSync.createDoc(uid, CloudCollections.LEDGER_ENTRIES, it.id, FirestoreCloudSync.ledgerEntryCreateMap(it))
+            val photoData = it.photoPath?.takeIf { p -> p.isNotBlank() }
+                ?.let { p -> ImageUtils.encodeReceiptPhotoToBase64(p) }.orEmpty()
+            cloudSync.createDoc(uid, CloudCollections.LEDGER_ENTRIES, it.id, FirestoreCloudSync.ledgerEntryCreateMap(it, photoData))
         }
         supplierDao.getAllOnce().forEach {
             cloudSync.createDoc(uid, CloudCollections.SUPPLIERS, it.id, FirestoreCloudSync.supplierCreateMap(it))
@@ -525,55 +1550,129 @@ class DragonRepository(
         noteDao.getAllNotificationsOnce().forEach {
             cloudSync.createDoc(uid, CloudCollections.NOTIFICATIONS, it.id, FirestoreCloudSync.notificationCreateMap(it))
         }
+        smartDao.getAllMarketSchedulesOnce().forEach {
+            cloudSync.createDoc(uid, CloudCollections.MARKET_SCHEDULES, it.id, FirestoreCloudSync.marketScheduleCreateMap(it))
+        }
+        smartDao.getAllCashClosingsOnce().forEach {
+            cloudSync.createDoc(uid, CloudCollections.CASH_CLOSINGS, it.id, FirestoreCloudSync.cashClosingCreateMap(it))
+        }
+        smartDao.getAllStockAdjustmentsOnce().forEach {
+            cloudSync.createDoc(uid, CloudCollections.STOCK_ADJUSTMENTS, it.id, FirestoreCloudSync.stockAdjustmentCreateMap(it))
+        }
+        smartDao.getAllWarehouseStocksOnce().forEach {
+            cloudSync.createDoc(uid, CloudCollections.WAREHOUSE_STOCK, it.id, FirestoreCloudSync.warehouseStockCreateMap(it))
+        }
+        smartDao.getAllStockTransfersOnce().forEach {
+            cloudSync.createDoc(uid, CloudCollections.STOCK_TRANSFERS, it.id, FirestoreCloudSync.stockTransferCreateMap(it))
+        }
+        smartDao.getAllPaymentBreakdownsOnce().forEach {
+            cloudSync.createDoc(uid, CloudCollections.PAYMENT_BREAKDOWNS, it.id, FirestoreCloudSync.paymentBreakdownCreateMap(it))
+        }
+        smartDao.getAllChequeInstallmentsOnce().forEach {
+            cloudSync.createDoc(uid, CloudCollections.CHEQUE_INSTALLMENTS, it.id, FirestoreCloudSync.chequeInstallmentCreateMap(it))
+        }
+        smartDao.getAllTrashItemsOnce().forEach {
+            cloudSync.createDoc(uid, CloudCollections.TRASH_ITEMS, it.id, FirestoreCloudSync.trashItemCreateMap(it))
+        }
+        smartDao.getAllBundlesOnce().forEach {
+            cloudSync.createDoc(uid, CloudCollections.PRODUCT_BUNDLES, it.id, FirestoreCloudSync.productBundleCreateMap(it))
+        }
+        smartDao.getAllTemplatesOnce().forEach {
+            cloudSync.createDoc(uid, CloudCollections.MESSAGE_TEMPLATES, it.id, FirestoreCloudSync.messageTemplateCreateMap(it))
+        }
     }
 
-    // ---- Room Reconciliation Helpers ----
-    private suspend fun reconcileCustomers(docs: List<DocumentSnapshot>) {
+    // ---- Room Reconciliation Helpers (100% offline-loss-proof) ----
+    private suspend fun getProtectedIds(collection: String): Set<Long> {
+        return pendingSyncDao.getAllForCollectionOnce(collection).map { it.docId }.toSet()
+    }
+
+    private suspend fun reconcileCustomers(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val remote = docs.mapNotNull { FirestoreCloudSync.parseCustomer(it) }
         val remoteIds = remote.map { it.id }.toSet()
         db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.CUSTOMERS)
             val existing = customerDao.getAllOnce()
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.CUSTOMERS, it, remoteIds) }
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
             if (toDelete.isNotEmpty()) customerDao.deleteByIds(toDelete)
-            if (remote.isNotEmpty()) customerDao.insertAll(remote)
+            if (toUpsert.isNotEmpty()) customerDao.insertAll(toUpsert)
         }
     }
 
-    private suspend fun reconcileLedgerEntries(docs: List<DocumentSnapshot>) {
-        db.withTransaction {
-            val existing = ledgerDao.getAllOnce()
-            val photoById = existing.associate { it.id to it.photoPath }
-            val remote = docs.mapNotNull { FirestoreCloudSync.parseLedgerEntry(it, photoById[it.id.toLongOrNull()]) }
-            val remoteIds = remote.map { it.id }.toSet()
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.LEDGER_ENTRIES, it, remoteIds) }
+    private suspend fun reconcileLedgerEntries(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
+        val existing = ledgerDao.getAllOnce()
+        val existingById = existing.associateBy { it.id }
+        val docPhotoDataById = docs.mapNotNull { doc ->
+            val id = doc.id.toLongOrNull() ?: return@mapNotNull null
+            id to doc.getString("photoData").orEmpty()
+        }.toMap()
+
+        val remote = docs.mapNotNull { doc ->
+            val id = doc.id.toLongOrNull() ?: return@mapNotNull null
+            val localPath = existingById[id]?.photoPath
+            val localFileExists = !localPath.isNullOrBlank() && java.io.File(localPath).exists()
+            val cloudPhotoData = docPhotoDataById[id].orEmpty()
+            val resolvedPhotoPath = when {
+                cloudPhotoData.isNotBlank() && localFileExists -> localPath
+                cloudPhotoData.isNotBlank() -> ImageUtils.restoreReceiptPhotoFromBase64(appContext, id, cloudPhotoData)
+                    .takeIf { it.isNotBlank() } ?: localPath
+                else -> localPath
+            }
+            FirestoreCloudSync.parseLedgerEntry(doc, resolvedPhotoPath)
+        }
+        val remoteIds = remote.map { it.id }.toSet()
+
+        val protectedIds = db.withTransaction {
+            val protected = getProtectedIds(CloudCollections.LEDGER_ENTRIES)
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protected }
+            val toUpsert = remote.filter { it.id !in protected }
             if (toDelete.isNotEmpty()) ledgerDao.deleteByIds(toDelete)
-            if (remote.isNotEmpty()) ledgerDao.insertAll(remote)
+            if (toUpsert.isNotEmpty()) ledgerDao.insertAll(toUpsert)
+            protected
         }
+
+        // Backfill missing cloud receipt photoData for local-only receipt photos
+        var queuedPhotoBackfill = false
+        remote.forEach { entry ->
+            val local = existingById[entry.id]
+            if (entry.id !in protectedIds && local != null && !local.photoPath.isNullOrBlank() &&
+                java.io.File(local.photoPath).exists() && docPhotoDataById[entry.id].isNullOrBlank()
+            ) {
+                queuePendingUpsert(CloudCollections.LEDGER_ENTRIES, entry.id)
+                queuedPhotoBackfill = true
+            }
+        }
+        if (queuedPhotoBackfill) triggerSyncFlush()
     }
 
-    private suspend fun reconcileSuppliers(docs: List<DocumentSnapshot>) {
+    private suspend fun reconcileSuppliers(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val remote = docs.mapNotNull { FirestoreCloudSync.parseSupplier(it) }
         val remoteIds = remote.map { it.id }.toSet()
         db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.SUPPLIERS)
             val existing = supplierDao.getAllOnce()
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.SUPPLIERS, it, remoteIds) }
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
             if (toDelete.isNotEmpty()) supplierDao.deleteByIds(toDelete)
-            if (remote.isNotEmpty()) supplierDao.insertAll(remote)
+            if (toUpsert.isNotEmpty()) supplierDao.insertAll(toUpsert)
         }
     }
 
-    private suspend fun reconcileSupplierTransactions(docs: List<DocumentSnapshot>) {
+    private suspend fun reconcileSupplierTransactions(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val remote = docs.mapNotNull { FirestoreCloudSync.parseSupplierTransaction(it) }
         val remoteIds = remote.map { it.id }.toSet()
         db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.SUPPLIER_TRANSACTIONS)
             val existing = supplierDao.getAllTransactionsOnce()
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.SUPPLIER_TRANSACTIONS, it, remoteIds) }
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
             if (toDelete.isNotEmpty()) supplierDao.deleteTransactionsByIds(toDelete)
-            if (remote.isNotEmpty()) supplierDao.insertAllTransactions(remote)
+            if (toUpsert.isNotEmpty()) supplierDao.insertAllTransactions(toUpsert)
         }
     }
 
-    private suspend fun reconcileProducts(docs: List<DocumentSnapshot>) {
+    private suspend fun reconcileProducts(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val remote = docs.mapNotNull { FirestoreCloudSync.parseProduct(it) }
         val remoteIds = remote.map { it.id }.toSet()
         val existing = productDao.getAllOnce()
@@ -604,141 +1703,392 @@ class DragonRepository(
             }
         }
 
-        db.withTransaction {
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.PRODUCTS, it, remoteIds) }
+        val protectedIds = db.withTransaction {
+            val protected = getProtectedIds(CloudCollections.PRODUCTS)
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protected }
+            val toUpsert = mergedRemote.filter { it.id !in protected }
             if (toDelete.isNotEmpty()) productDao.deleteByIds(toDelete)
-            if (mergedRemote.isNotEmpty()) productDao.insertAll(mergedRemote)
+            if (toUpsert.isNotEmpty()) productDao.insertAll(toUpsert)
+            protected
         }
 
         // Backfill missing cloud photoData for local-only photos created before cloud photo backup
+        var queuedPhotoBackfill = false
         mergedRemote.forEach { prod ->
             val local = existingById[prod.id]
-            if (local != null && local.photoPath.isNotBlank() && prod.photoData.isNotBlank() &&
+            if (prod.id !in protectedIds && local != null && local.photoPath.isNotBlank() && prod.photoData.isNotBlank() &&
                 remote.firstOrNull { it.id == prod.id }?.photoData.isNullOrBlank()
             ) {
-                enqueueCloudWrite { uid ->
-                    cloudSync.updateOrCreateDoc(
-                        uid,
-                        CloudCollections.PRODUCTS,
-                        prod.id,
-                        FirestoreCloudSync.productCreateMap(prod),
-                        FirestoreCloudSync.productUpdateMap(prod)
-                    )
-                }
+                queuePendingUpsert(CloudCollections.PRODUCTS, prod.id)
+                queuedPhotoBackfill = true
             }
         }
+        if (queuedPhotoBackfill) triggerSyncFlush()
     }
 
-    private suspend fun reconcileCatalogTags(docs: List<DocumentSnapshot>) {
+    private suspend fun reconcileCatalogTags(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val remote = docs.mapNotNull { FirestoreCloudSync.parseCatalogTag(it) }
         val remoteIds = remote.map { it.id }.toSet()
         db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.CATALOG_TAGS)
             val existing = productDao.getAllTagsOnce()
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.CATALOG_TAGS, it, remoteIds) }
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
             if (toDelete.isNotEmpty()) productDao.deleteTagsByIds(toDelete)
-            if (remote.isNotEmpty()) productDao.insertAllTags(remote)
+            if (toUpsert.isNotEmpty()) productDao.insertAllTags(toUpsert)
         }
     }
 
-    private suspend fun reconcileSales(docs: List<DocumentSnapshot>) {
+    private suspend fun reconcileSales(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val remote = docs.mapNotNull { FirestoreCloudSync.parseSale(it) }
         val remoteIds = remote.map { it.id }.toSet()
         db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.SALES)
             val existing = saleDao.getAllOnce()
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.SALES, it, remoteIds) }
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
             if (toDelete.isNotEmpty()) saleDao.deleteByIds(toDelete)
-            if (remote.isNotEmpty()) saleDao.insertAll(remote)
+            if (toUpsert.isNotEmpty()) saleDao.insertAll(toUpsert)
         }
     }
 
-    private suspend fun reconcileOrders(docs: List<DocumentSnapshot>) {
+    private suspend fun reconcileOrders(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val remote = docs.mapNotNull { FirestoreCloudSync.parseOrder(it) }
         val remoteIds = remote.map { it.id }.toSet()
         db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.ORDERS)
             val existing = orderDao.getAllOnce()
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.ORDERS, it, remoteIds) }
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
             if (toDelete.isNotEmpty()) orderDao.deleteByIds(toDelete)
-            if (remote.isNotEmpty()) orderDao.insertAll(remote)
+            if (toUpsert.isNotEmpty()) orderDao.insertAll(toUpsert)
         }
     }
 
-    private suspend fun reconcilePurchases(docs: List<DocumentSnapshot>) {
+    private suspend fun reconcilePurchases(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val remote = docs.mapNotNull { FirestoreCloudSync.parsePurchase(it) }
         val remoteIds = remote.map { it.id }.toSet()
         db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.PURCHASES)
             val existing = purchaseDao.getAllOnce()
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.PURCHASES, it, remoteIds) }
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
             if (toDelete.isNotEmpty()) purchaseDao.deleteByIds(toDelete)
-            if (remote.isNotEmpty()) purchaseDao.insertAll(remote)
+            if (toUpsert.isNotEmpty()) purchaseDao.insertAll(toUpsert)
         }
     }
 
-    private suspend fun reconcileStaff(docs: List<DocumentSnapshot>) {
+    private suspend fun reconcileStaff(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val remote = docs.mapNotNull { FirestoreCloudSync.parseStaff(it) }
         val remoteIds = remote.map { it.id }.toSet()
         db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.STAFF)
             val existing = staffDao.getAllStaffOnce()
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.STAFF, it, remoteIds) }
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
             if (toDelete.isNotEmpty()) staffDao.deleteStaffByIds(toDelete)
-            if (remote.isNotEmpty()) staffDao.insertAllStaff(remote)
+            if (toUpsert.isNotEmpty()) staffDao.insertAllStaff(toUpsert)
         }
         ensureAutoAttendanceAfterNoon()
     }
 
-    private suspend fun reconcileAttendance(docs: List<DocumentSnapshot>) {
+    private suspend fun reconcileAttendance(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val remote = docs.mapNotNull { FirestoreCloudSync.parseStaffAttendance(it) }
         val remoteIds = remote.map { it.id }.toSet()
         db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.STAFF_ATTENDANCE)
             val existing = staffDao.getAllAttendanceOnce()
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.STAFF_ATTENDANCE, it, remoteIds) }
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
             if (toDelete.isNotEmpty()) staffDao.deleteAttendanceByIds(toDelete)
-            if (remote.isNotEmpty()) staffDao.insertAllAttendance(remote)
+            if (toUpsert.isNotEmpty()) staffDao.insertAllAttendance(toUpsert)
         }
         ensureAutoAttendanceAfterNoon()
     }
 
-    private suspend fun reconcileAdvances(docs: List<DocumentSnapshot>) {
+    private suspend fun reconcileAdvances(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val remote = docs.mapNotNull { FirestoreCloudSync.parseStaffAdvance(it) }
         val remoteIds = remote.map { it.id }.toSet()
         db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.STAFF_ADVANCES)
             val existing = staffDao.getAllAdvancesOnce()
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.STAFF_ADVANCES, it, remoteIds) }
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
             if (toDelete.isNotEmpty()) staffDao.deleteAdvancesByIds(toDelete)
-            if (remote.isNotEmpty()) staffDao.insertAllAdvances(remote)
+            if (toUpsert.isNotEmpty()) staffDao.insertAllAdvances(toUpsert)
         }
     }
 
-    private suspend fun reconcileSalaryPayments(docs: List<DocumentSnapshot>) {
+    private suspend fun reconcileSalaryPayments(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val remote = docs.mapNotNull { FirestoreCloudSync.parseStaffSalaryPayment(it) }
         val remoteIds = remote.map { it.id }.toSet()
         db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.STAFF_SALARY_PAYMENTS)
             val existing = staffDao.getAllSalaryPaymentsOnce()
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.STAFF_SALARY_PAYMENTS, it, remoteIds) }
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
             if (toDelete.isNotEmpty()) staffDao.deleteSalaryPaymentsByIds(toDelete)
-            if (remote.isNotEmpty()) staffDao.insertAllSalaryPayments(remote)
+            if (toUpsert.isNotEmpty()) staffDao.insertAllSalaryPayments(toUpsert)
         }
     }
 
-    private suspend fun reconcileNotes(docs: List<DocumentSnapshot>) {
+    private suspend fun reconcileNotes(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val remote = docs.mapNotNull { FirestoreCloudSync.parseBusinessNote(it) }
         val remoteIds = remote.map { it.id }.toSet()
         db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.NOTES)
             val existing = noteDao.getAllNotesOnce()
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.NOTES, it, remoteIds) }
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
             if (toDelete.isNotEmpty()) noteDao.deleteNotesByIds(toDelete)
-            if (remote.isNotEmpty()) noteDao.insertAllNotes(remote)
+            if (toUpsert.isNotEmpty()) noteDao.insertAllNotes(toUpsert)
         }
     }
 
-    private suspend fun reconcileNotifications(docs: List<DocumentSnapshot>) {
+    private suspend fun reconcileNotifications(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val remote = docs.mapNotNull { FirestoreCloudSync.parseAppNotification(it) }
         val remoteIds = remote.map { it.id }.toSet()
         db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.NOTIFICATIONS)
             val existing = noteDao.getAllNotificationsOnce()
-            val toDelete = existing.map { it.id }.filter { !shouldKeepMissingLocal(CloudCollections.NOTIFICATIONS, it, remoteIds) }
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
             if (toDelete.isNotEmpty()) noteDao.deleteNotificationsByIds(toDelete)
-            if (remote.isNotEmpty()) noteDao.insertAllNotifications(remote)
+            if (toUpsert.isNotEmpty()) noteDao.insertAllNotifications(toUpsert)
         }
+    }
+
+    private suspend fun reconcileMarketSchedules(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
+        val remote = docs.mapNotNull { FirestoreCloudSync.parseMarketSchedule(it) }
+        val remoteIds = remote.map { it.id }.toSet()
+        db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.MARKET_SCHEDULES)
+            val existing = smartDao.getAllMarketSchedulesOnce()
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
+            if (toDelete.isNotEmpty()) smartDao.deleteMarketSchedulesByIds(toDelete)
+            if (toUpsert.isNotEmpty()) smartDao.insertAllMarketSchedules(toUpsert)
+        }
+    }
+
+    private suspend fun reconcileCashClosings(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
+        val remote = docs.mapNotNull { FirestoreCloudSync.parseCashClosing(it) }
+        val remoteIds = remote.map { it.id }.toSet()
+        db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.CASH_CLOSINGS)
+            val existing = smartDao.getAllCashClosingsOnce()
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
+            if (toDelete.isNotEmpty()) smartDao.deleteCashClosingsByIds(toDelete)
+            if (toUpsert.isNotEmpty()) smartDao.insertAllCashClosings(toUpsert)
+        }
+    }
+
+    suspend fun queueMarketScheduleUpsertAndFlush(id: Long) {
+        queuePendingUpsert(CloudCollections.MARKET_SCHEDULES, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueMarketScheduleDeleteAndFlush(id: Long) {
+        queuePendingDelete(CloudCollections.MARKET_SCHEDULES, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueCashClosingUpsertAndFlush(id: Long) {
+        queuePendingUpsert(CloudCollections.CASH_CLOSINGS, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueCashClosingDeleteAndFlush(id: Long) {
+        queuePendingDelete(CloudCollections.CASH_CLOSINGS, id)
+        triggerSyncFlush()
+    }
+
+    private suspend fun reconcileStockAdjustments(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
+        val remote = docs.mapNotNull { FirestoreCloudSync.parseStockAdjustment(it) }
+        val remoteIds = remote.map { it.id }.toSet()
+        db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.STOCK_ADJUSTMENTS)
+            val existing = smartDao.getAllStockAdjustmentsOnce()
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
+            if (toDelete.isNotEmpty()) smartDao.deleteStockAdjustmentsByIds(toDelete)
+            if (toUpsert.isNotEmpty()) smartDao.insertAllStockAdjustments(toUpsert)
+        }
+    }
+
+    private suspend fun reconcileWarehouseStock(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
+        val remote = docs.mapNotNull { FirestoreCloudSync.parseWarehouseStock(it) }
+        val remoteIds = remote.map { it.id }.toSet()
+        db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.WAREHOUSE_STOCK)
+            val existing = smartDao.getAllWarehouseStocksOnce()
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
+            if (toDelete.isNotEmpty()) smartDao.deleteWarehouseStocksByIds(toDelete)
+            if (toUpsert.isNotEmpty()) smartDao.insertAllWarehouseStocks(toUpsert)
+        }
+    }
+
+    private suspend fun reconcileStockTransfers(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
+        val remote = docs.mapNotNull { FirestoreCloudSync.parseStockTransfer(it) }
+        val remoteIds = remote.map { it.id }.toSet()
+        db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.STOCK_TRANSFERS)
+            val existing = smartDao.getAllStockTransfersOnce()
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
+            if (toDelete.isNotEmpty()) smartDao.deleteStockTransfersByIds(toDelete)
+            if (toUpsert.isNotEmpty()) smartDao.insertAllStockTransfers(toUpsert)
+        }
+    }
+
+    private suspend fun reconcilePaymentBreakdowns(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
+        val remote = docs.mapNotNull { FirestoreCloudSync.parsePaymentBreakdown(it) }
+        val remoteIds = remote.map { it.id }.toSet()
+        db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.PAYMENT_BREAKDOWNS)
+            val existing = smartDao.getAllPaymentBreakdownsOnce()
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
+            if (toDelete.isNotEmpty()) smartDao.deletePaymentBreakdownsByIds(toDelete)
+            if (toUpsert.isNotEmpty()) smartDao.insertAllPaymentBreakdowns(toUpsert)
+        }
+    }
+
+    private suspend fun reconcileChequeInstallments(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
+        val remote = docs.mapNotNull { FirestoreCloudSync.parseChequeInstallment(it) }
+        val remoteIds = remote.map { it.id }.toSet()
+        db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.CHEQUE_INSTALLMENTS)
+            val existing = smartDao.getAllChequeInstallmentsOnce()
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
+            if (toDelete.isNotEmpty()) smartDao.deleteChequeInstallmentsByIds(toDelete)
+            if (toUpsert.isNotEmpty()) smartDao.insertAllChequeInstallments(toUpsert)
+        }
+    }
+
+    private suspend fun reconcileTrashItems(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
+        val remote = docs.mapNotNull { FirestoreCloudSync.parseTrashItem(it) }
+        val remoteIds = remote.map { it.id }.toSet()
+        db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.TRASH_ITEMS)
+            val existing = smartDao.getAllTrashItemsOnce()
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
+            if (toDelete.isNotEmpty()) smartDao.deleteTrashItemsByIds(toDelete)
+            if (toUpsert.isNotEmpty()) smartDao.insertAllTrashItems(toUpsert)
+        }
+    }
+
+    private suspend fun reconcileProductBundles(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
+        val remote = docs.mapNotNull { FirestoreCloudSync.parseProductBundle(it) }
+        val remoteIds = remote.map { it.id }.toSet()
+        db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.PRODUCT_BUNDLES)
+            val existing = smartDao.getAllBundlesOnce()
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
+            if (toDelete.isNotEmpty()) smartDao.deleteBundlesByIds(toDelete)
+            if (toUpsert.isNotEmpty()) smartDao.insertAllBundles(toUpsert)
+        }
+    }
+
+    private suspend fun reconcileMessageTemplates(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
+        val remote = docs.mapNotNull { FirestoreCloudSync.parseMessageTemplate(it) }
+        val remoteIds = remote.map { it.id }.toSet()
+        db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.MESSAGE_TEMPLATES)
+            val existing = smartDao.getAllTemplatesOnce()
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
+            if (toDelete.isNotEmpty()) smartDao.deleteTemplatesByIds(toDelete)
+            if (toUpsert.isNotEmpty()) smartDao.insertAllTemplates(toUpsert)
+        }
+    }
+
+    suspend fun queueStockAdjustmentUpsertAndFlush(id: Long) {
+        queuePendingUpsert(CloudCollections.STOCK_ADJUSTMENTS, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueStockAdjustmentDeleteAndFlush(id: Long) {
+        queuePendingDelete(CloudCollections.STOCK_ADJUSTMENTS, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueWarehouseStockUpsertAndFlush(id: Long) {
+        queuePendingUpsert(CloudCollections.WAREHOUSE_STOCK, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueWarehouseStockDeleteAndFlush(id: Long) {
+        queuePendingDelete(CloudCollections.WAREHOUSE_STOCK, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueWarehouseTransferOpsAndFlush(warehouseIds: List<Long>, transferId: Long) {
+        warehouseIds.forEach { queuePendingUpsert(CloudCollections.WAREHOUSE_STOCK, it) }
+        queuePendingUpsert(CloudCollections.STOCK_TRANSFERS, transferId)
+        triggerSyncFlush()
+    }
+
+    suspend fun queuePaymentBreakdownUpsertAndFlush(id: Long) {
+        queuePendingUpsert(CloudCollections.PAYMENT_BREAKDOWNS, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queuePaymentBreakdownDeleteAndFlush(id: Long) {
+        queuePendingDelete(CloudCollections.PAYMENT_BREAKDOWNS, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueChequeInstallmentUpsertAndFlush(id: Long) {
+        queuePendingUpsert(CloudCollections.CHEQUE_INSTALLMENTS, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueChequeInstallmentDeleteAndFlush(id: Long) {
+        queuePendingDelete(CloudCollections.CHEQUE_INSTALLMENTS, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueTrashItemDeleteAndFlush(id: Long) {
+        queuePendingDelete(CloudCollections.TRASH_ITEMS, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueTrashItemsDeleteAndFlush(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        ids.forEach { queuePendingDelete(CloudCollections.TRASH_ITEMS, it) }
+        triggerSyncFlush()
+    }
+
+    suspend fun queueProductBundleUpsertAndFlush(id: Long) {
+        queuePendingUpsert(CloudCollections.PRODUCT_BUNDLES, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueProductBundleDeleteAndFlush(id: Long) {
+        queuePendingDelete(CloudCollections.PRODUCT_BUNDLES, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueMessageTemplateUpsertAndFlush(id: Long) {
+        queuePendingUpsert(CloudCollections.MESSAGE_TEMPLATES, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueMessageTemplatesUpsertAndFlush(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        ids.forEach { queuePendingUpsert(CloudCollections.MESSAGE_TEMPLATES, it) }
+        triggerSyncFlush()
+    }
+
+    suspend fun queueMessageTemplateDeleteAndFlush(id: Long) {
+        queuePendingDelete(CloudCollections.MESSAGE_TEMPLATES, id)
+        triggerSyncFlush()
     }
 
     // ---- Business Operations (Optimistic Room Write + Async Firestore Sync) ----
@@ -746,7 +2096,9 @@ class DragonRepository(
         name: String,
         phone: String,
         address: String,
-        openingBalance: Double = 0.0
+        openingBalance: Double = 0.0,
+        marketArea: String = "",
+        locationUrl: String = ""
     ): Long = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val id = UniqueIdGenerator.nextId()
@@ -757,12 +2109,13 @@ class DragonRepository(
             address = address.trim(),
             openingBalance = openingBalance,
             currentBalance = openingBalance,
-            createdAt = now
+            createdAt = now,
+            marketArea = marketArea.trim(),
+            locationUrl = locationUrl.trim()
         )
-        markLocalPending(CloudCollections.CUSTOMERS, id)
-        var createdEntry: LedgerEntryEntity? = null
         db.withTransaction {
             customerDao.insert(customer)
+            queuePendingUpsert(CloudCollections.CUSTOMERS, id)
             if (openingBalance > 0.0) {
                 val entryId = UniqueIdGenerator.nextId()
                 val entry = LedgerEntryEntity(
@@ -776,59 +2129,61 @@ class DragonRepository(
                     paymentMethod = "জের",
                     timestamp = now
                 )
-                markLocalPending(CloudCollections.LEDGER_ENTRIES, entryId)
                 ledgerDao.insert(entry)
-                createdEntry = entry
+                queuePendingUpsert(CloudCollections.LEDGER_ENTRIES, entryId)
             }
         }
-        enqueueCloudWrite { uid ->
-            cloudSync.createDoc(uid, CloudCollections.CUSTOMERS, id, FirestoreCloudSync.customerCreateMap(customer))
-            createdEntry?.let { entry ->
-                cloudSync.createDoc(uid, CloudCollections.LEDGER_ENTRIES, entry.id, FirestoreCloudSync.ledgerEntryCreateMap(entry))
-            }
-        }
+        triggerSyncFlush()
         id
     }
 
     suspend fun updateCustomer(customer: CustomerEntity) = withContext(Dispatchers.IO) {
-        customerDao.update(customer)
-        enqueueCloudWrite { uid ->
-            cloudSync.updateOrCreateDoc(
-                uid,
-                CloudCollections.CUSTOMERS,
-                customer.id,
-                FirestoreCloudSync.customerCreateMap(customer),
-                FirestoreCloudSync.customerUpdateMap(customer)
-            )
+        db.withTransaction {
+            customerDao.update(customer)
+            queuePendingUpsert(CloudCollections.CUSTOMERS, customer.id)
         }
+        triggerSyncFlush()
     }
 
     suspend fun updateCustomerPromisedDate(customerId: Long, promisedDateMillis: Long?) = withContext(Dispatchers.IO) {
-        val current = customerDao.getById(customerId) ?: return@withContext
-        val updated = current.copy(promisedPayDateMillis = promisedDateMillis)
-        customerDao.update(updated)
-        enqueueCloudWrite { uid ->
-            cloudSync.updateOrCreateDoc(
-                uid,
-                CloudCollections.CUSTOMERS,
-                updated.id,
-                FirestoreCloudSync.customerCreateMap(updated),
-                FirestoreCloudSync.customerUpdateMap(updated)
-            )
+        val updated = db.withTransaction {
+            val current = customerDao.getById(customerId) ?: return@withTransaction null
+            val upd = current.copy(promisedPayDateMillis = promisedDateMillis)
+            customerDao.update(upd)
+            queuePendingUpsert(CloudCollections.CUSTOMERS, upd.id)
+            upd
         }
+        if (updated != null) triggerSyncFlush()
     }
 
     suspend fun deleteCustomer(customer: CustomerEntity) = withContext(Dispatchers.IO) {
-        val entries = db.withTransaction {
+        db.withTransaction {
+            val payload = JSONObject().apply {
+                put("name", customer.name)
+                put("phone", customer.phone)
+                put("address", customer.address)
+                put("currentBalance", customer.currentBalance)
+            }.toString()
+            val trashId = UniqueIdGenerator.nextId()
+            db.smartFeaturesDao().insertTrashItem(
+                TrashItemEntity(
+                    id = trashId,
+                    entityType = TrashEntityType.CUSTOMER,
+                    displayTitle = customer.name,
+                    subtitle = customer.phone.ifBlank { "বাকি: ${BengaliFormat.formatTaka(customer.currentBalance)}" },
+                    payloadJson = payload
+                )
+            )
+            queuePendingUpsert(CloudCollections.TRASH_ITEMS, trashId)
             val list = ledgerDao.getForCustomerOnce(customer.id)
-            list.forEach { ledgerDao.deleteById(it.id) }
+            list.forEach {
+                ledgerDao.deleteById(it.id)
+                queuePendingDelete(CloudCollections.LEDGER_ENTRIES, it.id)
+            }
             customerDao.delete(customer)
-            list
+            queuePendingDelete(CloudCollections.CUSTOMERS, customer.id)
         }
-        enqueueCloudWrite { uid ->
-            entries.forEach { cloudSync.deleteDoc(uid, CloudCollections.LEDGER_ENTRIES, it.id) }
-            cloudSync.deleteDoc(uid, CloudCollections.CUSTOMERS, customer.id)
-        }
+        triggerSyncFlush()
     }
 
     data class LedgerInsertResult(
@@ -859,38 +2214,52 @@ class DragonRepository(
             photoPath = photoPath,
             timestamp = timestamp
         )
-        markLocalPending(CloudCollections.LEDGER_ENTRIES, entryId)
-        ledgerDao.insert(entry)
-        enqueueCloudWrite { uid ->
-            cloudSync.createDoc(uid, CloudCollections.LEDGER_ENTRIES, entryId, FirestoreCloudSync.ledgerEntryCreateMap(entry))
+        db.withTransaction {
+            ledgerDao.insert(entry)
+            queuePendingUpsert(CloudCollections.LEDGER_ENTRIES, entryId)
         }
         val updatedBal = recalculateCustomerBalance(customerId, syncToCloud = true)
+        val customer = db.withTransaction { customerDao.getById(customerId) }
+        if (customer != null && customer.creditLimit > 0.005 && updatedBal > customer.creditLimit && saleAmount > 0.005) {
+            val notifId = UniqueIdGenerator.nextId()
+            val notif = AppNotificationEntity(
+                id = notifId,
+                title = "ক্রেডিট লিমিট অতিক্রম",
+                message = "${customer.name} এর বাকি (${BengaliFormat.formatTaka(updatedBal)}) ক্রেডিট লিমিট (${BengaliFormat.formatTaka(customer.creditLimit)}) অতিক্রম করেছে।",
+                type = "DUE",
+                isRead = false,
+                timestamp = timestamp
+            )
+            db.withTransaction {
+                noteDao.insertNotification(notif)
+                queuePendingUpsert(CloudCollections.NOTIFICATIONS, notifId)
+            }
+        }
+        triggerSyncFlush()
         LedgerInsertResult(entryId = entryId, newBalance = updatedBal)
     }
 
     suspend fun updateLedgerEntry(entry: LedgerEntryEntity): Double = withContext(Dispatchers.IO) {
-        ledgerDao.update(entry)
-        enqueueCloudWrite { uid ->
-            cloudSync.updateOrCreateDoc(
-                uid,
-                CloudCollections.LEDGER_ENTRIES,
-                entry.id,
-                FirestoreCloudSync.ledgerEntryCreateMap(entry),
-                FirestoreCloudSync.ledgerEntryUpdateMap(entry)
-            )
+        db.withTransaction {
+            ledgerDao.update(entry)
+            queuePendingUpsert(CloudCollections.LEDGER_ENTRIES, entry.id)
         }
-        recalculateCustomerBalance(entry.customerId, syncToCloud = true)
+        val bal = recalculateCustomerBalance(entry.customerId, syncToCloud = true)
+        triggerSyncFlush()
+        bal
     }
 
     suspend fun deleteLedgerEntry(entryId: Long, customerId: Long) = withContext(Dispatchers.IO) {
-        ledgerDao.deleteById(entryId)
-        enqueueCloudWrite { uid -> cloudSync.deleteDoc(uid, CloudCollections.LEDGER_ENTRIES, entryId) }
+        db.withTransaction {
+            ledgerDao.deleteById(entryId)
+            queuePendingDelete(CloudCollections.LEDGER_ENTRIES, entryId)
+        }
         recalculateCustomerBalance(customerId, syncToCloud = true)
+        triggerSyncFlush()
     }
 
     suspend fun recalculateCustomerBalance(customerId: Long, syncToCloud: Boolean = true): Double = withContext(Dispatchers.IO) {
-        val updatedEntries = mutableListOf<LedgerEntryEntity>()
-        var updatedCustomer: CustomerEntity? = null
+        var changedAny = false
         val running = db.withTransaction {
             val customer = customerDao.getById(customerId) ?: return@withTransaction 0.0
             val entries = ledgerDao.getForCustomerOnce(customerId)
@@ -900,37 +2269,20 @@ class DragonRepository(
                 if (entry.balanceAfter != sum) {
                     val updatedEntry = entry.copy(balanceAfter = sum)
                     ledgerDao.update(updatedEntry)
-                    updatedEntries.add(updatedEntry)
+                    if (syncToCloud) queuePendingUpsert(CloudCollections.LEDGER_ENTRIES, updatedEntry.id)
+                    changedAny = true
                 }
             }
             if (customer.currentBalance != sum) {
                 val uc = customer.copy(currentBalance = sum)
                 customerDao.update(uc)
-                updatedCustomer = uc
+                if (syncToCloud) queuePendingUpsert(CloudCollections.CUSTOMERS, uc.id)
+                changedAny = true
             }
             sum
         }
-        if (syncToCloud && (updatedEntries.isNotEmpty() || updatedCustomer != null)) {
-            enqueueCloudWrite { uid ->
-                updatedEntries.forEach { updatedEntry ->
-                    cloudSync.updateOrCreateDoc(
-                        uid,
-                        CloudCollections.LEDGER_ENTRIES,
-                        updatedEntry.id,
-                        FirestoreCloudSync.ledgerEntryCreateMap(updatedEntry),
-                        FirestoreCloudSync.ledgerEntryUpdateMap(updatedEntry)
-                    )
-                }
-                updatedCustomer?.let { uc ->
-                    cloudSync.updateOrCreateDoc(
-                        uid,
-                        CloudCollections.CUSTOMERS,
-                        uc.id,
-                        FirestoreCloudSync.customerCreateMap(uc),
-                        FirestoreCloudSync.customerUpdateMap(uc)
-                    )
-                }
-            }
+        if (syncToCloud && changedAny) {
+            triggerSyncFlush()
         }
         running
     }
@@ -987,9 +2339,8 @@ class DragonRepository(
                     payableAmount = if (direction == "DEBO") amount else 0.0,
                     createdAt = txTimestamp
                 )
-                markLocalPending(CloudCollections.SUPPLIERS, newId)
                 supplierDao.insert(sup)
-                createdSup = sup
+                queuePendingUpsert(CloudCollections.SUPPLIERS, newId)
                 newId
             } else {
                 val current = supplierDao.getById(existingId)
@@ -1008,7 +2359,7 @@ class DragonRepository(
                         payableAmount = newDebo
                     )
                     supplierDao.update(updated)
-                    updatedSup = updated
+                    queuePendingUpsert(CloudCollections.SUPPLIERS, updated.id)
                 }
                 existingId
             }
@@ -1025,30 +2376,12 @@ class DragonRepository(
                     },
                     timestamp = txTimestamp
                 )
-                markLocalPending(CloudCollections.SUPPLIER_TRANSACTIONS, txId)
                 supplierDao.insertTransaction(tx)
-                createdTx = tx
+                queuePendingUpsert(CloudCollections.SUPPLIER_TRANSACTIONS, txId)
             }
             resolvedId
         }
-
-        enqueueCloudWrite { uid ->
-            createdSup?.let { sup ->
-                cloudSync.createDoc(uid, CloudCollections.SUPPLIERS, sup.id, FirestoreCloudSync.supplierCreateMap(sup))
-            }
-            updatedSup?.let { sup ->
-                cloudSync.updateOrCreateDoc(
-                    uid,
-                    CloudCollections.SUPPLIERS,
-                    sup.id,
-                    FirestoreCloudSync.supplierCreateMap(sup),
-                    FirestoreCloudSync.supplierUpdateMap(sup)
-                )
-            }
-            createdTx?.let { tx ->
-                cloudSync.createDoc(uid, CloudCollections.SUPPLIER_TRANSACTIONS, tx.id, FirestoreCloudSync.supplierTxCreateMap(tx))
-            }
-        }
+        triggerSyncFlush()
         id
     }
 
@@ -1059,15 +2392,13 @@ class DragonRepository(
         description: String,
         timestamp: Long = System.currentTimeMillis()
     ) = withContext(Dispatchers.IO) {
-        var updatedSupplier: SupplierEntity? = null
-        var createdTx: SupplierTransactionEntity? = null
-        db.withTransaction {
-            val supplier = supplierDao.getById(supplierId) ?: return@withTransaction
+        val changed = db.withTransaction {
+            val supplier = supplierDao.getById(supplierId) ?: return@withTransaction false
             val newPabo = supplier.receivableAmount + if (direction == "PABO") amount else 0.0
             val newDebo = supplier.payableAmount + if (direction == "DEBO") amount else 0.0
             val updated = supplier.copy(receivableAmount = newPabo, payableAmount = newDebo)
             supplierDao.update(updated)
-            updatedSupplier = updated
+            queuePendingUpsert(CloudCollections.SUPPLIERS, updated.id)
 
             val txId = UniqueIdGenerator.nextId()
             val tx = SupplierTransactionEntity(
@@ -1080,39 +2411,22 @@ class DragonRepository(
                 },
                 timestamp = timestamp
             )
-            markLocalPending(CloudCollections.SUPPLIER_TRANSACTIONS, txId)
             supplierDao.insertTransaction(tx)
-            createdTx = tx
+            queuePendingUpsert(CloudCollections.SUPPLIER_TRANSACTIONS, txId)
+            true
         }
-        enqueueCloudWrite { uid ->
-            updatedSupplier?.let { sup ->
-                cloudSync.updateOrCreateDoc(
-                    uid,
-                    CloudCollections.SUPPLIERS,
-                    sup.id,
-                    FirestoreCloudSync.supplierCreateMap(sup),
-                    FirestoreCloudSync.supplierUpdateMap(sup)
-                )
-            }
-            createdTx?.let { tx ->
-                cloudSync.createDoc(uid, CloudCollections.SUPPLIER_TRANSACTIONS, tx.id, FirestoreCloudSync.supplierTxCreateMap(tx))
-            }
-        }
+        if (changed) triggerSyncFlush()
     }
 
     suspend fun deleteSupplier(supplier: SupplierEntity) = withContext(Dispatchers.IO) {
-        val txs = db.withTransaction {
+        db.withTransaction {
             val list = supplierDao.getTransactionsForSupplier(supplier.id)
+            list.forEach { queuePendingDelete(CloudCollections.SUPPLIER_TRANSACTIONS, it.id) }
             supplierDao.deleteTransactionsForSupplier(supplier.id)
             supplierDao.delete(supplier)
-            list
+            queuePendingDelete(CloudCollections.SUPPLIERS, supplier.id)
         }
-        enqueueCloudWrite { uid ->
-            txs.forEach { tx ->
-                cloudSync.deleteDoc(uid, CloudCollections.SUPPLIER_TRANSACTIONS, tx.id)
-            }
-            cloudSync.deleteDoc(uid, CloudCollections.SUPPLIERS, supplier.id)
-        }
+        triggerSyncFlush()
     }
 
     suspend fun saveProduct(product: ProductEntity): Long = withContext(Dispatchers.IO) {
@@ -1145,71 +2459,76 @@ class DragonRepository(
                 if (trimmed.isNotBlank() && productDao.findTag(kind, trimmed) == null) {
                     val tagId = UniqueIdGenerator.nextId()
                     val tag = CatalogTagEntity(id = tagId, kind = kind, name = trimmed)
-                    markLocalPending(CloudCollections.CATALOG_TAGS, tagId)
                     productDao.insertTag(tag)
+                    queuePendingUpsert(CloudCollections.CATALOG_TAGS, tagId)
                     createdTags.add(tag)
                 }
             }
             if (isNew) {
-                markLocalPending(CloudCollections.PRODUCTS, assignedId)
                 productDao.insert(toSave)
             } else {
                 productDao.update(toSave)
             }
+            queuePendingUpsert(CloudCollections.PRODUCTS, assignedId)
         }
-        enqueueCloudWrite { uid ->
-            createdTags.forEach { tag ->
-                cloudSync.createDoc(uid, CloudCollections.CATALOG_TAGS, tag.id, FirestoreCloudSync.catalogTagCreateMap(tag))
-            }
-            if (isNew) {
-                cloudSync.createDoc(uid, CloudCollections.PRODUCTS, assignedId, FirestoreCloudSync.productCreateMap(toSave))
-            } else {
-                cloudSync.updateOrCreateDoc(
-                    uid,
-                    CloudCollections.PRODUCTS,
-                    assignedId,
-                    FirestoreCloudSync.productCreateMap(toSave),
-                    FirestoreCloudSync.productUpdateMap(toSave)
-                )
-            }
-        }
+        triggerSyncFlush()
         assignedId
     }
 
     suspend fun deleteProduct(product: ProductEntity) = withContext(Dispatchers.IO) {
-        productDao.delete(product)
-        if (product.photoPath.isNotBlank()) {
-            runCatching { java.io.File(product.photoPath).delete() }
+        db.withTransaction {
+            val payload = JSONObject().apply {
+                put("name", product.name)
+                put("category", product.category)
+                put("brand", product.brand)
+                put("stockUnit", product.stockUnit)
+                put("purchasePrice", product.purchasePrice)
+                put("sellingPrice", product.sellingPrice)
+                put("wholesalePrice", product.wholesalePrice)
+                put("stock", product.stock)
+                put("details", product.details)
+                put("photoPath", product.photoPath)
+            }.toString()
+            val trashId = UniqueIdGenerator.nextId()
+            db.smartFeaturesDao().insertTrashItem(
+                TrashItemEntity(
+                    id = trashId,
+                    entityType = TrashEntityType.PRODUCT,
+                    displayTitle = product.name,
+                    subtitle = "${product.category.ifBlank { "পণ্য" }} • স্টক: ${BengaliFormat.formatNumber(product.stock)} ${product.stockUnit}",
+                    payloadJson = payload
+                )
+            )
+            queuePendingUpsert(CloudCollections.TRASH_ITEMS, trashId)
+            productDao.delete(product)
+            queuePendingDelete(CloudCollections.PRODUCTS, product.id)
         }
-        enqueueCloudWrite { uid -> cloudSync.deleteDoc(uid, CloudCollections.PRODUCTS, product.id) }
+        triggerSyncFlush()
     }
 
     suspend fun addCatalogTag(kind: String, name: String) = withContext(Dispatchers.IO) {
         val trimmed = name.trim()
         if (trimmed.isBlank()) return@withContext
-        val tag = db.withTransaction {
+        val added = db.withTransaction {
             if (productDao.findTag(kind, trimmed) == null) {
                 val tagId = UniqueIdGenerator.nextId()
                 val newTag = CatalogTagEntity(id = tagId, kind = kind, name = trimmed)
-                markLocalPending(CloudCollections.CATALOG_TAGS, tagId)
                 productDao.insertTag(newTag)
-                newTag
+                queuePendingUpsert(CloudCollections.CATALOG_TAGS, tagId)
+                true
             } else {
-                null
+                false
             }
         }
-        if (tag != null) {
-            enqueueCloudWrite { uid ->
-                cloudSync.createDoc(uid, CloudCollections.CATALOG_TAGS, tag.id, FirestoreCloudSync.catalogTagCreateMap(tag))
-            }
-        }
+        if (added) triggerSyncFlush()
     }
 
     suspend fun deleteCatalogTag(id: Long) = withContext(Dispatchers.IO) {
-        val (deletedTag, affectedProducts) = db.withTransaction {
-            val tag = productDao.getTagById(id) ?: return@withTransaction null to emptyList()
+        val deleted = db.withTransaction {
+            val tag = productDao.getTagById(id) ?: return@withTransaction false
             productDao.deleteTagById(id)
-            val updated = when (tag.kind) {
+            queuePendingDelete(CloudCollections.CATALOG_TAGS, id)
+            val affected = when (tag.kind) {
                 "CATEGORY" -> {
                     productDao.clearCategoryOnProducts(tag.name)
                     productDao.getAllOnce().filter { it.category.isBlank() }
@@ -1220,22 +2539,10 @@ class DragonRepository(
                 }
                 else -> emptyList()
             }
-            tag to updated
+            affected.forEach { queuePendingUpsert(CloudCollections.PRODUCTS, it.id) }
+            true
         }
-        if (deletedTag != null) {
-            enqueueCloudWrite { uid ->
-                cloudSync.deleteDoc(uid, CloudCollections.CATALOG_TAGS, id)
-                affectedProducts.forEach { prod ->
-                    cloudSync.updateOrCreateDoc(
-                        uid,
-                        CloudCollections.PRODUCTS,
-                        prod.id,
-                        FirestoreCloudSync.productCreateMap(prod),
-                        FirestoreCloudSync.productUpdateMap(prod)
-                    )
-                }
-            }
-        }
+        if (deleted) triggerSyncFlush()
     }
 
     suspend fun recordPurchase(
@@ -1246,10 +2553,8 @@ class DragonRepository(
         note: String,
         timestamp: Long = System.currentTimeMillis()
     ) = withContext(Dispatchers.IO) {
-        var updatedProduct: ProductEntity? = null
-        var createdPurchase: PurchaseEntity? = null
-        db.withTransaction {
-            val product = productDao.getById(productId) ?: return@withTransaction
+        val recorded = db.withTransaction {
+            val product = productDao.getById(productId) ?: return@withTransaction false
             val newStock = product.stock + quantity
             val upd = product.copy(
                 stock = newStock,
@@ -1257,7 +2562,7 @@ class DragonRepository(
                 updatedAt = timestamp
             )
             productDao.update(upd)
-            updatedProduct = upd
+            queuePendingUpsert(CloudCollections.PRODUCTS, upd.id)
 
             val purchaseId = UniqueIdGenerator.nextId()
             val purchase = PurchaseEntity(
@@ -1271,24 +2576,11 @@ class DragonRepository(
                 note = note.trim(),
                 timestamp = timestamp
             )
-            markLocalPending(CloudCollections.PURCHASES, purchaseId)
             purchaseDao.insert(purchase)
-            createdPurchase = purchase
+            queuePendingUpsert(CloudCollections.PURCHASES, purchaseId)
+            true
         }
-        enqueueCloudWrite { uid ->
-            updatedProduct?.let { upd ->
-                cloudSync.updateOrCreateDoc(
-                    uid,
-                    CloudCollections.PRODUCTS,
-                    upd.id,
-                    FirestoreCloudSync.productCreateMap(upd),
-                    FirestoreCloudSync.productUpdateMap(upd)
-                )
-            }
-            createdPurchase?.let { purchase ->
-                cloudSync.createDoc(uid, CloudCollections.PURCHASES, purchase.id, FirestoreCloudSync.purchaseCreateMap(purchase))
-            }
-        }
+        if (recorded) triggerSyncFlush()
     }
 
     suspend fun completeSale(
@@ -1323,7 +2615,6 @@ class DragonRepository(
             timestamp = timestamp
         )
 
-        val updatedProducts = mutableListOf<ProductEntity>()
         db.withTransaction {
             for (item in items) {
                 val product = productDao.getById(item.productId)
@@ -1331,25 +2622,13 @@ class DragonRepository(
                     val updatedStock = (product.stock - item.quantity).coerceAtLeast(0.0)
                     val updatedProduct = product.copy(stock = updatedStock, updatedAt = timestamp)
                     productDao.update(updatedProduct)
-                    updatedProducts.add(updatedProduct)
+                    queuePendingUpsert(CloudCollections.PRODUCTS, updatedProduct.id)
                 }
             }
-            markLocalPending(CloudCollections.SALES, saleId)
             saleDao.insert(sale)
+            queuePendingUpsert(CloudCollections.SALES, saleId)
         }
-
-        enqueueCloudWrite { uid ->
-            updatedProducts.forEach { upd ->
-                cloudSync.updateOrCreateDoc(
-                    uid,
-                    CloudCollections.PRODUCTS,
-                    upd.id,
-                    FirestoreCloudSync.productCreateMap(upd),
-                    FirestoreCloudSync.productUpdateMap(upd)
-                )
-            }
-            cloudSync.createDoc(uid, CloudCollections.SALES, saleId, FirestoreCloudSync.saleCreateMap(sale))
-        }
+        triggerSyncFlush()
 
         if (customer != null) {
             addLedgerEntry(
@@ -1394,11 +2673,11 @@ class DragonRepository(
             notes = notes,
             createdAt = now
         )
-        markLocalPending(CloudCollections.ORDERS, orderId)
-        orderDao.insert(order)
-        enqueueCloudWrite { uid ->
-            cloudSync.createDoc(uid, CloudCollections.ORDERS, orderId, FirestoreCloudSync.orderCreateMap(order))
+        db.withTransaction {
+            orderDao.insert(order)
+            queuePendingUpsert(CloudCollections.ORDERS, orderId)
         }
+        triggerSyncFlush()
         orderId
     }
 
@@ -1425,21 +2704,41 @@ class DragonRepository(
             itemsJson = LineItemDto.toJson(items),
             notes = notes
         )
-        orderDao.update(updated)
-        enqueueCloudWrite { uid ->
-            cloudSync.updateOrCreateDoc(
-                uid,
-                CloudCollections.ORDERS,
-                updated.id,
-                FirestoreCloudSync.orderCreateMap(updated),
-                FirestoreCloudSync.orderDetailsUpdateMap(updated)
-            )
+        db.withTransaction {
+            orderDao.update(updated)
+            queuePendingUpsert(CloudCollections.ORDERS, updated.id)
         }
+        triggerSyncFlush()
     }
 
     suspend fun deleteOrder(orderId: Long) = withContext(Dispatchers.IO) {
-        orderDao.deleteById(orderId)
-        enqueueCloudWrite { uid -> cloudSync.deleteDoc(uid, CloudCollections.ORDERS, orderId) }
+        db.withTransaction {
+            val existing = orderDao.getById(orderId)
+            if (existing != null) {
+                val payload = JSONObject().apply {
+                    put("customerName", existing.customerName)
+                    put("customerPhone", existing.customerPhone)
+                    put("deliveryAddress", existing.deliveryAddress)
+                    put("deliveryDateMillis", existing.deliveryDateMillis)
+                    put("itemsJson", existing.itemsJson)
+                    put("notes", existing.notes)
+                }.toString()
+                val trashId = UniqueIdGenerator.nextId()
+                db.smartFeaturesDao().insertTrashItem(
+                    TrashItemEntity(
+                        id = trashId,
+                        entityType = TrashEntityType.ORDER,
+                        displayTitle = "${existing.orderNo} — ${existing.customerName}",
+                        subtitle = BengaliFormat.formatTaka(existing.totalAmount),
+                        payloadJson = payload
+                    )
+                )
+                queuePendingUpsert(CloudCollections.TRASH_ITEMS, trashId)
+            }
+            orderDao.deleteById(orderId)
+            queuePendingDelete(CloudCollections.ORDERS, orderId)
+        }
+        triggerSyncFlush()
     }
 
     suspend fun markOrderDelivered(order: OrderEntity, paidInFull: Boolean = true) = withContext(Dispatchers.IO) {
@@ -1499,7 +2798,6 @@ class DragonRepository(
             timestamp = now
         )
 
-        val updatedProducts = mutableListOf<ProductEntity>()
         db.withTransaction {
             for (item in items) {
                 val product = productDao.getById(item.productId)
@@ -1507,45 +2805,17 @@ class DragonRepository(
                     val updatedStock = (product.stock - item.quantity).coerceAtLeast(0.0)
                     val updatedProduct = product.copy(stock = updatedStock, updatedAt = now)
                     productDao.update(updatedProduct)
-                    updatedProducts.add(updatedProduct)
+                    queuePendingUpsert(CloudCollections.PRODUCTS, updatedProduct.id)
                 }
             }
             orderDao.update(deliveredOrder)
-            markLocalPending(CloudCollections.SALES, saleId)
+            queuePendingUpsert(CloudCollections.ORDERS, deliveredOrder.id)
             saleDao.insert(sale)
-            markLocalPending(CloudCollections.NOTIFICATIONS, notifId)
+            queuePendingUpsert(CloudCollections.SALES, saleId)
             noteDao.insertNotification(notif)
+            queuePendingUpsert(CloudCollections.NOTIFICATIONS, notifId)
         }
-
-        enqueueCloudWrite { uid ->
-            updatedProducts.forEach { upd ->
-                cloudSync.updateOrCreateDoc(
-                    uid,
-                    CloudCollections.PRODUCTS,
-                    upd.id,
-                    FirestoreCloudSync.productCreateMap(upd),
-                    FirestoreCloudSync.productUpdateMap(upd)
-                )
-            }
-            if (effectiveCustomerId != order.customerId) {
-                cloudSync.updateOrCreateDoc(
-                    uid,
-                    CloudCollections.ORDERS,
-                    deliveredOrder.id,
-                    FirestoreCloudSync.orderCreateMap(deliveredOrder),
-                    FirestoreCloudSync.orderDetailsUpdateMap(deliveredOrder)
-                )
-            }
-            cloudSync.updateOrCreateDoc(
-                uid,
-                CloudCollections.ORDERS,
-                deliveredOrder.id,
-                FirestoreCloudSync.orderCreateMap(deliveredOrder),
-                FirestoreCloudSync.orderDeliveredUpdateMap(now)
-            )
-            cloudSync.createDoc(uid, CloudCollections.SALES, saleId, FirestoreCloudSync.saleCreateMap(sale))
-            cloudSync.createDoc(uid, CloudCollections.NOTIFICATIONS, notifId, FirestoreCloudSync.notificationCreateMap(notif))
-        }
+        triggerSyncFlush()
 
         if (effectiveCustomerId != null) {
             addLedgerEntry(
@@ -1569,11 +2839,12 @@ class DragonRepository(
             phone = phone.trim(),
             monthlySalary = monthlySalary
         )
-        markLocalPending(CloudCollections.STAFF, staffId)
-        staffDao.insertStaff(staff)
-        enqueueCloudWrite { uid ->
-            cloudSync.createDoc(uid, CloudCollections.STAFF, staffId, FirestoreCloudSync.staffCreateMap(staff))
+        db.withTransaction {
+            staffDao.insertStaff(staff)
+            queuePendingUpsert(CloudCollections.STAFF, staffId)
         }
+        triggerSyncFlush()
+        ensureAutoAttendanceAfterNoon()
         staffId
     }
 
@@ -1584,34 +2855,51 @@ class DragonRepository(
             phone = staff.phone.trim(),
             monthlySalary = staff.monthlySalary.coerceAtLeast(0.0)
         )
-        staffDao.updateStaff(clean)
-        enqueueCloudWrite { uid ->
-            cloudSync.updateOrCreateDoc(
-                uid,
-                CloudCollections.STAFF,
-                clean.id,
-                FirestoreCloudSync.staffCreateMap(clean),
-                FirestoreCloudSync.staffUpdateMap(clean)
-            )
+        db.withTransaction {
+            staffDao.updateStaff(clean)
+            queuePendingUpsert(CloudCollections.STAFF, clean.id)
         }
+        triggerSyncFlush()
     }
 
     suspend fun deleteStaff(staff: StaffEntity) = withContext(Dispatchers.IO) {
-        val attIds = staffDao.getAllAttendanceOnce().filter { it.staffId == staff.id }.map { it.id }
-        val advIds = staffDao.getAllAdvancesOnce().filter { it.staffId == staff.id }.map { it.id }
-        val payIds = staffDao.getAllSalaryPaymentsOnce().filter { it.staffId == staff.id }.map { it.id }
         db.withTransaction {
-            if (attIds.isNotEmpty()) staffDao.deleteAttendanceByIds(attIds)
-            if (advIds.isNotEmpty()) staffDao.deleteAdvancesByIds(advIds)
-            if (payIds.isNotEmpty()) staffDao.deleteSalaryPaymentsByIds(payIds)
+            val payload = JSONObject().apply {
+                put("name", staff.name)
+                put("role", staff.role)
+                put("phone", staff.phone)
+                put("monthlySalary", staff.monthlySalary)
+            }.toString()
+            val trashId = UniqueIdGenerator.nextId()
+            db.smartFeaturesDao().insertTrashItem(
+                TrashItemEntity(
+                    id = trashId,
+                    entityType = TrashEntityType.STAFF,
+                    displayTitle = staff.name,
+                    subtitle = "${staff.role} • বেতন: ${BengaliFormat.formatTaka(staff.monthlySalary)}",
+                    payloadJson = payload
+                )
+            )
+            queuePendingUpsert(CloudCollections.TRASH_ITEMS, trashId)
+            val attIds = staffDao.getAllAttendanceOnce().filter { it.staffId == staff.id }.map { it.id }
+            val advIds = staffDao.getAllAdvancesOnce().filter { it.staffId == staff.id }.map { it.id }
+            val payIds = staffDao.getAllSalaryPaymentsOnce().filter { it.staffId == staff.id }.map { it.id }
+            if (attIds.isNotEmpty()) {
+                staffDao.deleteAttendanceByIds(attIds)
+                attIds.forEach { queuePendingDelete(CloudCollections.STAFF_ATTENDANCE, it) }
+            }
+            if (advIds.isNotEmpty()) {
+                staffDao.deleteAdvancesByIds(advIds)
+                advIds.forEach { queuePendingDelete(CloudCollections.STAFF_ADVANCES, it) }
+            }
+            if (payIds.isNotEmpty()) {
+                staffDao.deleteSalaryPaymentsByIds(payIds)
+                payIds.forEach { queuePendingDelete(CloudCollections.STAFF_SALARY_PAYMENTS, it) }
+            }
             staffDao.deleteStaff(staff)
+            queuePendingDelete(CloudCollections.STAFF, staff.id)
         }
-        enqueueCloudWrite { uid ->
-            attIds.forEach { cloudSync.deleteDoc(uid, CloudCollections.STAFF_ATTENDANCE, it) }
-            advIds.forEach { cloudSync.deleteDoc(uid, CloudCollections.STAFF_ADVANCES, it) }
-            payIds.forEach { cloudSync.deleteDoc(uid, CloudCollections.STAFF_SALARY_PAYMENTS, it) }
-            cloudSync.deleteDoc(uid, CloudCollections.STAFF, staff.id)
-        }
+        triggerSyncFlush()
     }
 
     suspend fun ensureAutoAttendanceAfterNoon() = withContext(Dispatchers.IO) {
@@ -1625,15 +2913,14 @@ class DragonRepository(
         autoAttendanceMutex.withLock {
             val allStaff = staffDao.getAllStaffOnce()
             if (allStaff.isEmpty()) return@withLock
-            val processed = prefs.getAutoAttendanceProcessedKeys()
-            val createdList = mutableListOf<StaffAttendanceEntity>()
-            val processedToAdd = mutableListOf<String>()
+            val clearedKeys = prefs.getAutoAttendanceClearedKeys()
+            var createdAny = false
 
             db.withTransaction {
                 for (st in allStaff) {
                     val token = "${st.id}|$todayKey"
                     val existing = staffDao.getAttendance(st.id, todayKey)
-                    if (existing == null && token !in processed) {
+                    if (existing == null && token !in clearedKeys) {
                         val attId = UniqueIdGenerator.nextId()
                         val att = StaffAttendanceEntity(
                             id = attId,
@@ -1643,30 +2930,15 @@ class DragonRepository(
                             reason = "অটো উপস্থিত (১২টার পর)",
                             timestamp = System.currentTimeMillis()
                         )
-                        markLocalPending(CloudCollections.STAFF_ATTENDANCE, attId)
                         staffDao.insertAttendance(att)
-                        createdList.add(att)
-                        processedToAdd.add(token)
-                    } else if (existing != null && token !in processed) {
-                        processedToAdd.add(token)
+                        queuePendingUpsert(CloudCollections.STAFF_ATTENDANCE, attId)
+                        createdAny = true
                     }
                 }
             }
 
-            if (processedToAdd.isNotEmpty()) {
-                prefs.markAutoAttendanceProcessed(processedToAdd)
-            }
-            if (createdList.isNotEmpty()) {
-                enqueueCloudWrite { uid ->
-                    createdList.forEach { att ->
-                        cloudSync.createDoc(
-                            uid,
-                            CloudCollections.STAFF_ATTENDANCE,
-                            att.id,
-                            FirestoreCloudSync.attendanceCreateMap(att)
-                        )
-                    }
-                }
+            if (createdAny) {
+                triggerSyncFlush()
             }
         }
     }
@@ -1677,13 +2949,12 @@ class DragonRepository(
         status: String?,
         reason: String = ""
     ) = withContext(Dispatchers.IO) {
-        var deletedId: Long? = null
-        var createdAtt: StaffAttendanceEntity? = null
         db.withTransaction {
-            val existing = staffDao.getAttendance(staffId, dateKey)
-            if (existing != null) {
+            val matching = staffDao.getAllAttendanceOnce()
+                .filter { it.staffId == staffId && it.dateKey == dateKey }
+            if (matching.isNotEmpty()) {
+                matching.forEach { queuePendingDelete(CloudCollections.STAFF_ATTENDANCE, it.id) }
                 staffDao.deleteAttendanceForDay(staffId, dateKey)
-                deletedId = existing.id
             }
             if (status != null) {
                 val attId = UniqueIdGenerator.nextId()
@@ -1695,18 +2966,17 @@ class DragonRepository(
                     reason = reason.trim(),
                     timestamp = System.currentTimeMillis()
                 )
-                markLocalPending(CloudCollections.STAFF_ATTENDANCE, attId)
                 staffDao.insertAttendance(attendance)
-                createdAtt = attendance
+                queuePendingUpsert(CloudCollections.STAFF_ATTENDANCE, attId)
             }
         }
-        prefs.markAutoAttendanceProcessed(listOf("$staffId|$dateKey"))
-        enqueueCloudWrite { uid ->
-            deletedId?.let { cloudSync.deleteDoc(uid, CloudCollections.STAFF_ATTENDANCE, it) }
-            createdAtt?.let { att ->
-                cloudSync.createDoc(uid, CloudCollections.STAFF_ATTENDANCE, att.id, FirestoreCloudSync.attendanceCreateMap(att))
-            }
+        val token = "$staffId|$dateKey"
+        if (status == null) {
+            prefs.markAutoAttendanceCleared(listOf(token))
+        } else {
+            prefs.unmarkAutoAttendanceCleared(listOf(token))
         }
+        triggerSyncFlush()
     }
 
     suspend fun addStaffAdvance(
@@ -1731,11 +3001,11 @@ class DragonRepository(
             timestamp = timestamp,
             sheetYearMonth = resolvedSheetYm
         )
-        markLocalPending(CloudCollections.STAFF_ADVANCES, advId)
-        staffDao.insertAdvance(adv)
-        enqueueCloudWrite { uid ->
-            cloudSync.createDoc(uid, CloudCollections.STAFF_ADVANCES, advId, FirestoreCloudSync.advanceCreateMap(adv))
+        db.withTransaction {
+            staffDao.insertAdvance(adv)
+            queuePendingUpsert(CloudCollections.STAFF_ADVANCES, advId)
         }
+        triggerSyncFlush()
     }
 
     suspend fun updateStaffAdvance(advance: StaffAdvanceEntity) = withContext(Dispatchers.IO) {
@@ -1744,23 +3014,19 @@ class DragonRepository(
             note = advance.note.trim().ifBlank { "বেতন অ্যাডভান্স" },
             sheetYearMonth = advance.effectiveYearMonth()
         )
-        staffDao.updateAdvance(clean)
-        enqueueCloudWrite { uid ->
-            cloudSync.updateOrCreateDoc(
-                uid,
-                CloudCollections.STAFF_ADVANCES,
-                clean.id,
-                FirestoreCloudSync.advanceCreateMap(clean),
-                FirestoreCloudSync.advanceUpdateMap(clean)
-            )
+        db.withTransaction {
+            staffDao.updateAdvance(clean)
+            queuePendingUpsert(CloudCollections.STAFF_ADVANCES, clean.id)
         }
+        triggerSyncFlush()
     }
 
     suspend fun deleteStaffAdvance(advanceId: Long) = withContext(Dispatchers.IO) {
-        staffDao.deleteAdvanceById(advanceId)
-        enqueueCloudWrite { uid ->
-            cloudSync.deleteDoc(uid, CloudCollections.STAFF_ADVANCES, advanceId)
+        db.withTransaction {
+            staffDao.deleteAdvanceById(advanceId)
+            queuePendingDelete(CloudCollections.STAFF_ADVANCES, advanceId)
         }
+        triggerSyncFlush()
     }
 
     suspend fun markStaffSalaryPaid(
@@ -1782,20 +3048,12 @@ class DragonRepository(
                     paidAmount = paidAmount.coerceAtLeast(0.0),
                     paidAtTimestamp = paidAtTimestamp
                 )
-                markLocalPending(CloudCollections.STAFF_SALARY_PAYMENTS, payId)
                 staffDao.insertSalaryPayment(entity)
+                queuePendingUpsert(CloudCollections.STAFF_SALARY_PAYMENTS, payId)
                 entity
             }
         }
-        enqueueCloudWrite { uid ->
-            cloudSync.updateOrCreateDoc(
-                uid,
-                CloudCollections.STAFF_SALARY_PAYMENTS,
-                saved.id,
-                FirestoreCloudSync.salaryPaymentCreateMap(saved),
-                FirestoreCloudSync.salaryPaymentUpdateMap(saved)
-            )
-        }
+        triggerSyncFlush()
         saved
     }
 
@@ -1815,11 +3073,11 @@ class DragonRepository(
             isPinned = isPinned,
             updatedAt = timestamp.coerceAtLeast(0L)
         )
-        markLocalPending(CloudCollections.NOTES, noteId)
-        noteDao.insertNote(note)
-        enqueueCloudWrite { uid ->
-            cloudSync.createDoc(uid, CloudCollections.NOTES, noteId, FirestoreCloudSync.noteCreateMap(note))
+        db.withTransaction {
+            noteDao.insertNote(note)
+            queuePendingUpsert(CloudCollections.NOTES, noteId)
         }
+        triggerSyncFlush()
     }
 
     suspend fun updateNote(note: BusinessNoteEntity, customUpdatedAt: Long? = null) = withContext(Dispatchers.IO) {
@@ -1829,45 +3087,79 @@ class DragonRepository(
             tag = note.tag.ifBlank { "সাধারণ" },
             updatedAt = (customUpdatedAt ?: System.currentTimeMillis()).coerceAtLeast(0L)
         )
-        markLocalPending(CloudCollections.NOTES, updated.id)
-        noteDao.insertNote(updated)
-        enqueueCloudWrite { uid ->
-            cloudSync.updateOrCreateDoc(
-                uid,
-                CloudCollections.NOTES,
-                updated.id,
-                FirestoreCloudSync.noteCreateMap(updated),
-                FirestoreCloudSync.noteUpdateMap(updated)
-            )
+        db.withTransaction {
+            noteDao.insertNote(updated)
+            queuePendingUpsert(CloudCollections.NOTES, updated.id)
         }
+        triggerSyncFlush()
     }
 
     suspend fun deleteNote(id: Long) = withContext(Dispatchers.IO) {
-        noteDao.deleteNoteById(id)
-        enqueueCloudWrite { uid -> cloudSync.deleteDoc(uid, CloudCollections.NOTES, id) }
+        db.withTransaction {
+            val existing = noteDao.getNoteById(id)
+            if (existing != null) {
+                val payload = JSONObject().apply {
+                    put("title", existing.title)
+                    put("content", existing.content)
+                    put("tag", existing.tag)
+                    put("isPinned", existing.isPinned)
+                    put("updatedAt", existing.updatedAt)
+                }.toString()
+                val trashId = UniqueIdGenerator.nextId()
+                db.smartFeaturesDao().insertTrashItem(
+                    TrashItemEntity(
+                        id = trashId,
+                        entityType = TrashEntityType.NOTE,
+                        displayTitle = existing.title.ifBlank { "নোট" },
+                        subtitle = existing.tag,
+                        payloadJson = payload
+                    )
+                )
+                queuePendingUpsert(CloudCollections.TRASH_ITEMS, trashId)
+            }
+            noteDao.deleteNoteById(id)
+            queuePendingDelete(CloudCollections.NOTES, id)
+        }
+        triggerSyncFlush()
     }
 
     suspend fun markNotificationsRead() = withContext(Dispatchers.IO) {
-        val unread = db.withTransaction {
+        val changed = db.withTransaction {
             val list = noteDao.getAllNotificationsOnce().filter { !it.isRead }
             if (list.isNotEmpty()) {
                 noteDao.markAllNotificationsRead()
-            }
-            list
-        }
-        if (unread.isNotEmpty()) {
-            enqueueCloudWrite { uid ->
-                unread.forEach { n ->
-                    val updated = n.copy(isRead = true)
-                    cloudSync.updateOrCreateDoc(
-                        uid,
-                        CloudCollections.NOTIFICATIONS,
-                        n.id,
-                        FirestoreCloudSync.notificationCreateMap(updated),
-                        FirestoreCloudSync.notificationReadUpdateMap()
-                    )
-                }
+                list.forEach { queuePendingUpsert(CloudCollections.NOTIFICATIONS, it.id) }
+                true
+            } else {
+                false
             }
         }
+        if (changed) {
+            triggerSyncFlush()
+        }
+    }
+
+    suspend fun setAppLock(enabled: Boolean, pinHash: String, biometricEnabled: Boolean) {
+        prefs.setAppLock(enabled, pinHash, biometricEnabled)
+        queuePendingUpsert(CloudCollections.USER_PROFILE, 0L)
+        triggerSyncFlush()
+    }
+
+    suspend fun setReminderNotificationsEnabled(enabled: Boolean) {
+        prefs.setReminderNotificationsEnabled(enabled)
+        queuePendingUpsert(CloudCollections.USER_PROFILE, 0L)
+        triggerSyncFlush()
+    }
+
+    suspend fun togglePinnedProduct(productId: Long) {
+        prefs.togglePinnedProduct(productId)
+        queuePendingUpsert(CloudCollections.USER_PROFILE, 0L)
+        triggerSyncFlush()
+    }
+
+    suspend fun setCustomModuleOrder(routes: List<String>) {
+        prefs.setCustomModuleOrder(routes)
+        queuePendingUpsert(CloudCollections.USER_PROFILE, 0L)
+        triggerSyncFlush()
     }
 }

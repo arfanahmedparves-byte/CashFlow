@@ -40,7 +40,13 @@ data class ShopSettings(
     val themePhotoPath: String? = null,
     val themePhotoOpacity: Float = ThemeDefaults.PHOTO_OPACITY,
     val themePhotoTarget: String = ThemeDefaults.PHOTO_TARGET,
-    val appLanguage: String = "bn"
+    val appLanguage: String = "bn",
+    val appLockEnabled: Boolean = false,
+    val appLockPinHash: String = "",
+    val appLockBiometricEnabled: Boolean = false,
+    val reminderNotificationsEnabled: Boolean = false,
+    val pinnedProductIds: Set<Long> = emptySet(),
+    val customModuleOrder: List<String> = emptyList()
 )
 
 class PreferencesManager(private val context: Context) {
@@ -54,6 +60,7 @@ class PreferencesManager(private val context: Context) {
         val SHOP_PHONE = stringPreferencesKey("shop_phone")
         val SHOP_ADDRESS = stringPreferencesKey("shop_address")
         val LAST_USER_UID = stringPreferencesKey("last_user_uid")
+        val INITIAL_RESTORE_DONE_UID = stringPreferencesKey("initial_restore_done_uid")
         val THEME_PRIMARY_HEX = stringPreferencesKey("theme_primary_hex")
         val THEME_SECONDARY_HEX = stringPreferencesKey("theme_secondary_hex")
         val THEME_ACCENT_HEX = stringPreferencesKey("theme_accent_hex")
@@ -62,7 +69,14 @@ class PreferencesManager(private val context: Context) {
         val THEME_PHOTO_OPACITY = floatPreferencesKey("theme_photo_opacity")
         val THEME_PHOTO_TARGET = stringPreferencesKey("theme_photo_target")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
-        val AUTO_ATTENDANCE_KEYS = stringPreferencesKey("auto_attendance_keys")
+        val AUTO_ATTENDANCE_CLEARED_KEYS = stringPreferencesKey("auto_attendance_cleared_keys")
+        val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        val APP_LOCK_PIN_HASH = stringPreferencesKey("app_lock_pin_hash")
+        val APP_LOCK_BIOMETRIC = booleanPreferencesKey("app_lock_biometric")
+        val REMINDERS_ENABLED = booleanPreferencesKey("reminders_enabled")
+        val PINNED_PRODUCT_IDS = stringPreferencesKey("pinned_product_ids")
+        val CUSTOM_MODULE_ORDER = stringPreferencesKey("custom_module_order")
+        val LAST_MARKET_REMINDER_DATE = stringPreferencesKey("last_market_reminder_date")
     }
 
     val settingsFlow: Flow<ShopSettings> = context.dataStore.data.map { prefs ->
@@ -81,7 +95,19 @@ class PreferencesManager(private val context: Context) {
             themePhotoPath = prefs[Keys.THEME_PHOTO_PATH]?.takeIf { it.isNotBlank() },
             themePhotoOpacity = (prefs[Keys.THEME_PHOTO_OPACITY] ?: ThemeDefaults.PHOTO_OPACITY).coerceIn(0.05f, 0.90f),
             themePhotoTarget = prefs[Keys.THEME_PHOTO_TARGET] ?: ThemeDefaults.PHOTO_TARGET,
-            appLanguage = prefs[Keys.APP_LANGUAGE] ?: "bn"
+            appLanguage = prefs[Keys.APP_LANGUAGE] ?: "bn",
+            appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
+            appLockPinHash = prefs[Keys.APP_LOCK_PIN_HASH] ?: "",
+            appLockBiometricEnabled = prefs[Keys.APP_LOCK_BIOMETRIC] ?: false,
+            reminderNotificationsEnabled = prefs[Keys.REMINDERS_ENABLED] ?: false,
+            pinnedProductIds = (prefs[Keys.PINNED_PRODUCT_IDS] ?: "")
+                .split(",")
+                .mapNotNull { it.trim().toLongOrNull() }
+                .toSet(),
+            customModuleOrder = (prefs[Keys.CUSTOM_MODULE_ORDER] ?: "")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
         )
     }
 
@@ -92,22 +118,38 @@ class PreferencesManager(private val context: Context) {
         context.dataStore.edit { it[Keys.APP_LANGUAGE] = normalized }
     }
 
-    suspend fun getAutoAttendanceProcessedKeys(): Set<String> {
-        val raw = context.dataStore.data.first()[Keys.AUTO_ATTENDANCE_KEYS] ?: ""
+    suspend fun getAutoAttendanceClearedKeys(): Set<String> {
+        val raw = context.dataStore.data.first()[Keys.AUTO_ATTENDANCE_CLEARED_KEYS] ?: ""
         if (raw.isBlank()) return emptySet()
         return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     }
 
-    suspend fun markAutoAttendanceProcessed(keysToAdd: Collection<String>) {
+    suspend fun markAutoAttendanceCleared(keysToAdd: Collection<String>) {
         if (keysToAdd.isEmpty()) return
         context.dataStore.edit { prefs ->
-            val existing = (prefs[Keys.AUTO_ATTENDANCE_KEYS] ?: "")
+            val existing = (prefs[Keys.AUTO_ATTENDANCE_CLEARED_KEYS] ?: "")
                 .split(",")
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
             val merged = (existing + keysToAdd).distinct().takeLast(200)
-            prefs[Keys.AUTO_ATTENDANCE_KEYS] = merged.joinToString(",")
+            prefs[Keys.AUTO_ATTENDANCE_CLEARED_KEYS] = merged.joinToString(",")
         }
+    }
+
+    suspend fun unmarkAutoAttendanceCleared(keysToRemove: Collection<String>) {
+        if (keysToRemove.isEmpty()) return
+        val removeSet = keysToRemove.toSet()
+        context.dataStore.edit { prefs ->
+            val remaining = (prefs[Keys.AUTO_ATTENDANCE_CLEARED_KEYS] ?: "")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it !in removeSet }
+            prefs[Keys.AUTO_ATTENDANCE_CLEARED_KEYS] = remaining.joinToString(",")
+        }
+    }
+
+    suspend fun clearAutoAttendanceClearedKeys() {
+        context.dataStore.edit { it.remove(Keys.AUTO_ATTENDANCE_CLEARED_KEYS) }
     }
 
     suspend fun getLastUserUid(): String? = context.dataStore.data.first()[Keys.LAST_USER_UID]
@@ -118,6 +160,19 @@ class PreferencesManager(private val context: Context) {
                 it.remove(Keys.LAST_USER_UID)
             } else {
                 it[Keys.LAST_USER_UID] = uid
+            }
+        }
+    }
+
+    suspend fun getInitialRestoreDoneUid(): String? =
+        context.dataStore.data.first()[Keys.INITIAL_RESTORE_DONE_UID]
+
+    suspend fun setInitialRestoreDoneUid(uid: String?) {
+        context.dataStore.edit {
+            if (uid.isNullOrBlank()) {
+                it.remove(Keys.INITIAL_RESTORE_DONE_UID)
+            } else {
+                it[Keys.INITIAL_RESTORE_DONE_UID] = uid
             }
         }
     }
@@ -219,6 +274,95 @@ class PreferencesManager(private val context: Context) {
             it.remove(Keys.THEME_PHOTO_PATH)
             it[Keys.THEME_PHOTO_OPACITY] = ThemeDefaults.PHOTO_OPACITY
             it[Keys.THEME_PHOTO_TARGET] = ThemeDefaults.PHOTO_TARGET
+        }
+    }
+
+    suspend fun setAppLock(enabled: Boolean, pinHash: String, biometricEnabled: Boolean) {
+        context.dataStore.edit {
+            it[Keys.APP_LOCK_ENABLED] = enabled
+            it[Keys.APP_LOCK_PIN_HASH] = pinHash
+            it[Keys.APP_LOCK_BIOMETRIC] = biometricEnabled
+        }
+    }
+
+    suspend fun setReminderNotificationsEnabled(enabled: Boolean) {
+        context.dataStore.edit {
+            it[Keys.REMINDERS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun togglePinnedProduct(productId: Long) {
+        context.dataStore.edit { prefs ->
+            val current = (prefs[Keys.PINNED_PRODUCT_IDS] ?: "")
+                .split(",")
+                .mapNotNull { it.trim().toLongOrNull() }
+                .toMutableSet()
+            if (!current.add(productId)) {
+                current.remove(productId)
+            }
+            prefs[Keys.PINNED_PRODUCT_IDS] = current.joinToString(",")
+        }
+    }
+
+    suspend fun setCustomModuleOrder(routes: List<String>) {
+        context.dataStore.edit {
+            it[Keys.CUSTOM_MODULE_ORDER] = routes.distinct().joinToString(",")
+        }
+    }
+
+    suspend fun applyAllCloudSettings(
+        shopName: String,
+        shopPhone: String,
+        shopAddress: String,
+        darkMode: Boolean,
+        primaryHex: String,
+        secondaryHex: String,
+        accentHex: String,
+        bgHex: String,
+        photoOpacity: Float,
+        photoTarget: String,
+        appLanguage: String?,
+        appLockEnabled: Boolean?,
+        appLockPinHash: String?,
+        appLockBiometricEnabled: Boolean?,
+        reminderNotificationsEnabled: Boolean?,
+        pinnedProductIdsCsv: String?,
+        customModuleOrderCsv: String?,
+        restoredThemePhotoPath: String?
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.SHOP_NAME] = shopName.ifBlank { ThemeDefaults.APP_NAME }
+            prefs[Keys.SHOP_PHONE] = shopPhone
+            prefs[Keys.SHOP_ADDRESS] = shopAddress
+            prefs[Keys.DARK_MODE] = darkMode
+            prefs[Keys.THEME_PRIMARY_HEX] = primaryHex
+            prefs[Keys.THEME_SECONDARY_HEX] = secondaryHex
+            prefs[Keys.THEME_ACCENT_HEX] = accentHex
+            prefs[Keys.THEME_BG_HEX] = bgHex
+            prefs[Keys.THEME_PHOTO_OPACITY] = photoOpacity.coerceIn(0.05f, 0.90f)
+            prefs[Keys.THEME_PHOTO_TARGET] = photoTarget
+            if (appLanguage != null) {
+                prefs[Keys.APP_LANGUAGE] = if (appLanguage == "en") "en" else "bn"
+            }
+            if (appLockEnabled != null) prefs[Keys.APP_LOCK_ENABLED] = appLockEnabled
+            if (appLockPinHash != null) prefs[Keys.APP_LOCK_PIN_HASH] = appLockPinHash
+            if (appLockBiometricEnabled != null) prefs[Keys.APP_LOCK_BIOMETRIC] = appLockBiometricEnabled
+            if (reminderNotificationsEnabled != null) prefs[Keys.REMINDERS_ENABLED] = reminderNotificationsEnabled
+            if (pinnedProductIdsCsv != null) prefs[Keys.PINNED_PRODUCT_IDS] = pinnedProductIdsCsv
+            if (customModuleOrderCsv != null) prefs[Keys.CUSTOM_MODULE_ORDER] = customModuleOrderCsv
+            if (!restoredThemePhotoPath.isNullOrBlank()) {
+                prefs[Keys.THEME_PHOTO_PATH] = restoredThemePhotoPath
+            }
+        }
+    }
+
+    suspend fun getLastMarketReminderDate(): String {
+        return context.dataStore.data.first()[Keys.LAST_MARKET_REMINDER_DATE] ?: ""
+    }
+
+    suspend fun setLastMarketReminderDate(dateKey: String) {
+        context.dataStore.edit {
+            it[Keys.LAST_MARKET_REMINDER_DATE] = dateKey
         }
     }
 }

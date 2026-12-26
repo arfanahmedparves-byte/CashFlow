@@ -13,9 +13,13 @@ import com.example.util.BengaliFormat
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Calendar
 
 data class AiChatMessage(
     val id: Long,
@@ -43,8 +47,21 @@ data class DashboardSummary(
     val pendingOrdersCount: Int = 0,
     val deliveredOrdersCount: Int = 0,
     val unreadNotificationsCount: Int = 0,
-    val lowStockCount: Int = 0
+    val lowStockCount: Int = 0,
+    val todaySalesTotal: Double = 0.0,
+    val todaySalesCount: Int = 0,
+    val todayCollectionTotal: Double = 0.0,
+    val topDueCustomerId: Long? = null,
+    val topDueCustomerName: String = "",
+    val topDueCustomerAmount: Double = 0.0
 )
+
+enum class BackupBadgeState {
+    HIDDEN,
+    OFFLINE,
+    SYNCING,
+    SUCCESS
+}
 
 class DragonViewModel(
     val repository: DragonRepository,
@@ -107,8 +124,28 @@ class DragonViewModel(
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
+    val pendingSyncCount: StateFlow<Int> = repository.pendingSyncCount
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val isNetworkOnline: StateFlow<Boolean> = repository.isNetworkOnline
+
+    private val _backupBadgeState = MutableStateFlow(BackupBadgeState.HIDDEN)
+    val backupBadgeState: StateFlow<BackupBadgeState> = _backupBadgeState.asStateFlow()
+
+    private var wasOfflineOrPendingBackup = false
+    private var hideBackupSuccessJob: Job? = null
+
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+
+    private val _undoSnackbarEvents = MutableSharedFlow<Pair<String, String?>>(extraBufferCapacity = 4)
+    val undoSnackbarEvents: SharedFlow<Pair<String, String?>> = _undoSnackbarEvents.asSharedFlow()
+
+    private var pendingCallCustomerId: Long? = null
+    private var pendingCallStartedAtMillis: Long = 0L
+    private var leftAppAfterCustomerCall: Boolean = false
+    private val _pendingPostCallCustomerId = MutableStateFlow<Long?>(null)
+    val pendingPostCallCustomerId: StateFlow<Long?> = _pendingPostCallCustomerId.asStateFlow()
 
     private val aiEngine by lazy { AiAgentEngine(repository) }
     private val _aiUiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
@@ -153,6 +190,18 @@ class DragonViewModel(
         val supplierReceivable = supList.sumOf { it.receivableAmount }
         val supplierPayable = supList.sumOf { it.payableAmount }
 
+        val startOfToday = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val todaySales = saleList.filter { it.timestamp >= startOfToday }
+        val todayCollections = ledgerList.filter { it.timestamp >= startOfToday && it.depositAmount > 0.005 }
+        val topDueCustomer = custList
+            .filter { it.currentBalance > 0.005 }
+            .maxByOrNull { it.currentBalance }
+
         DashboardSummary(
             customerCount = custList.size,
             totalCreditSales = creditSales,
@@ -163,7 +212,13 @@ class DragonViewModel(
             pendingOrdersCount = orderList.count { it.status == "PENDING" },
             deliveredOrdersCount = orderList.count { it.status == "DELIVERED" },
             unreadNotificationsCount = notifList.count { !it.isRead },
-            lowStockCount = prodList.count { it.stock <= 8.0 }
+            lowStockCount = prodList.count { it.stock <= 8.0 },
+            todaySalesTotal = todaySales.sumOf { it.grandTotal },
+            todaySalesCount = todaySales.size,
+            todayCollectionTotal = todayCollections.sumOf { it.depositAmount },
+            topDueCustomerId = topDueCustomer?.id,
+            topDueCustomerName = topDueCustomer?.name.orEmpty(),
+            topDueCustomerAmount = topDueCustomer?.currentBalance ?: 0.0
         )
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardSummary())
@@ -178,6 +233,71 @@ class DragonViewModel(
                 _isSyncing.value = false
             }
         }
+        startNoonAutoAttendanceWatcher()
+        startBackupBadgeObserver()
+    }
+
+    private fun startBackupBadgeObserver() {
+        viewModelScope.launch {
+            combine(
+                repository.isNetworkOnline,
+                repository.pendingSyncCount,
+                _isSyncing
+            ) { online, pending, syncing ->
+                Triple(online, pending, syncing)
+            }.collect { (online, pending, syncing) ->
+                when {
+                    !online -> {
+                        hideBackupSuccessJob?.cancel()
+                        hideBackupSuccessJob = null
+                        wasOfflineOrPendingBackup = true
+                        _backupBadgeState.value = BackupBadgeState.OFFLINE
+                    }
+                    pending > 0 -> {
+                        hideBackupSuccessJob?.cancel()
+                        hideBackupSuccessJob = null
+                        wasOfflineOrPendingBackup = true
+                        _backupBadgeState.value = BackupBadgeState.SYNCING
+                    }
+                    wasOfflineOrPendingBackup && !syncing -> {
+                        wasOfflineOrPendingBackup = false
+                        flashBackupSuccess()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun flashBackupSuccess() {
+        if (!repository.isNetworkOnline.value) return
+        hideBackupSuccessJob?.cancel()
+        _backupBadgeState.value = BackupBadgeState.SUCCESS
+        hideBackupSuccessJob = viewModelScope.launch {
+            delay(3_500L)
+            if (_backupBadgeState.value == BackupBadgeState.SUCCESS) {
+                _backupBadgeState.value = BackupBadgeState.HIDDEN
+            }
+        }
+    }
+
+    private fun startNoonAutoAttendanceWatcher() {
+        viewModelScope.launch {
+            while (isActive) {
+                val now = Calendar.getInstance()
+                val target = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, 12)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 2)
+                    set(Calendar.MILLISECOND, 0)
+                    if (now.get(Calendar.HOUR_OF_DAY) >= 12) {
+                        add(Calendar.DAY_OF_YEAR, 1)
+                    }
+                }
+                val waitMs = (target.timeInMillis - now.timeInMillis).coerceAtLeast(1_000L)
+                delay(waitMs)
+                repository.ensureAutoAttendanceAfterNoon()
+            }
+        }
     }
 
     fun onAppForeground() {
@@ -189,6 +309,32 @@ class DragonViewModel(
 
     fun onAppBackground() {
         repository.pauseCloudSync()
+        if (pendingCallCustomerId != null) {
+            leftAppAfterCustomerCall = true
+        }
+    }
+
+    fun onCustomerCallStarted(customerId: Long) {
+        pendingCallCustomerId = customerId
+        pendingCallStartedAtMillis = System.currentTimeMillis()
+        leftAppAfterCustomerCall = false
+    }
+
+    fun onAppResumeCheckPostCall() {
+        val cid = pendingCallCustomerId ?: return
+        val elapsed = System.currentTimeMillis() - pendingCallStartedAtMillis
+        if (leftAppAfterCustomerCall) {
+            pendingCallCustomerId = null
+            pendingCallStartedAtMillis = 0L
+            leftAppAfterCustomerCall = false
+            if (elapsed >= 1_500L) {
+                _pendingPostCallCustomerId.value = cid
+            }
+        }
+    }
+
+    fun dismissPostCallPrompt() {
+        _pendingPostCallCustomerId.value = null
     }
 
     override fun onCleared() {
@@ -260,18 +406,38 @@ class DragonViewModel(
     fun updateShopProfile(name: String, phone: String, address: String) {
         viewModelScope.launch {
             repository.updateShopProfile(name, phone, address)
-            _snackbarEvents.tryEmit("দোকানের তথ্য সংরক্ষণ ও সিঙ্ক করা হয়েছে")
+            _snackbarEvents.tryEmit("দোকানের তথ্য সংরক্ষিত হয়েছে (নেট পেলে অটো ব্যাকআপ হবে)")
         }
     }
 
     fun syncNow() {
         viewModelScope.launch {
             _isSyncing.value = true
-            val syncedFromServer = repository.syncAllData()
+            val backedUp = repository.syncAllData()
             _isSyncing.value = false
+            if (backedUp) {
+                wasOfflineOrPendingBackup = false
+                flashBackupSuccess()
+            }
             _snackbarEvents.tryEmit(
-                if (syncedFromServer) "ক্লাউডের সাথে সকল ডাটা সফলভাবে সিঙ্ক হয়েছে"
-                else "লোকাল ডাটা আপডেট হয়েছে (ইন্টারনেট সংযোগ পেলে ক্লাউডে সিঙ্ক হবে)"
+                if (backedUp) "ক্লাউডে সকল তথ্য সফলভাবে ব্যাকআপ হয়েছে"
+                else "অফলাইনে সকল তথ্য সুরক্ষিত আছে (নেট পেলে অটো ব্যাকআপ হবে)"
+            )
+        }
+    }
+
+    fun restoreFromCloudManually() {
+        viewModelScope.launch {
+            _isSyncing.value = true
+            val restored = repository.restoreFromCloudManually(user)
+            _isSyncing.value = false
+            if (restored) {
+                wasOfflineOrPendingBackup = false
+                flashBackupSuccess()
+            }
+            _snackbarEvents.tryEmit(
+                if (restored) "ক্লাউড থেকে ডাটা সফলভাবে রিস্টোর হয়েছে"
+                else "ইন্টারনেট সংযোগ ছাড়া রিস্টোর করা সম্ভব নয়"
             )
         }
     }
@@ -293,10 +459,12 @@ class DragonViewModel(
         phone: String,
         address: String,
         openingBalance: Double,
+        marketArea: String = "",
+        locationUrl: String = "",
         onDone: (Long) -> Unit = {}
     ) {
         viewModelScope.launch {
-            val id = repository.addCustomer(name, phone, address, openingBalance)
+            val id = repository.addCustomer(name, phone, address, openingBalance, marketArea, locationUrl)
             _snackbarEvents.tryEmit("নতুন কাস্টমার \"$name\" যুক্ত হয়েছে")
             onDone(id)
         }
@@ -312,7 +480,7 @@ class DragonViewModel(
     fun deleteCustomer(customer: CustomerEntity) {
         viewModelScope.launch {
             repository.deleteCustomer(customer)
-            _snackbarEvents.tryEmit("কাস্টমার \"${customer.name}\" ডিলিট করা হয়েছে")
+            _undoSnackbarEvents.tryEmit("কাস্টমার \"${customer.name}\" ডিলিট করা হয়েছে" to customer.name)
         }
     }
 
@@ -446,7 +614,7 @@ class DragonViewModel(
     fun deleteProduct(product: ProductEntity) {
         viewModelScope.launch {
             repository.deleteProduct(product)
-            _snackbarEvents.tryEmit("পণ্য মুছে ফেলা হয়েছে")
+            _undoSnackbarEvents.tryEmit("পণ্য \"${product.name}\" মুছে ফেলা হয়েছে" to product.name)
         }
     }
 
@@ -576,7 +744,7 @@ class DragonViewModel(
     fun deleteOrder(order: OrderEntity) {
         viewModelScope.launch {
             repository.deleteOrder(order.id)
-            _snackbarEvents.tryEmit("${order.orderNo} ডিলিট করা হয়েছে")
+            _undoSnackbarEvents.tryEmit("${order.orderNo} ডিলিট করা হয়েছে" to order.orderNo)
         }
     }
 
@@ -608,10 +776,9 @@ class DragonViewModel(
     fun deleteStaff(staff: StaffEntity) {
         viewModelScope.launch {
             repository.deleteStaff(staff)
-            _snackbarEvents.tryEmit(
-                if (BengaliFormat.isEnglish) "Staff \"${staff.name}\" deleted"
-                else "স্টাফ \"${staff.name}\" ডিলিট করা হয়েছে"
-            )
+            val msg = if (BengaliFormat.isEnglish) "Staff \"${staff.name}\" deleted"
+            else "স্টাফ \"${staff.name}\" ডিলিট করা হয়েছে"
+            _undoSnackbarEvents.tryEmit(msg to staff.name)
         }
     }
 
@@ -707,9 +874,34 @@ class DragonViewModel(
     fun deleteNote(id: Long) {
         viewModelScope.launch {
             repository.deleteNote(id)
-            _snackbarEvents.tryEmit(
-                if (BengaliFormat.isEnglish) "Deleted" else "মুছে ফেলা হয়েছে"
-            )
+            val msg = if (BengaliFormat.isEnglish) "Deleted" else "নোট মুছে ফেলা হয়েছে"
+            _undoSnackbarEvents.tryEmit(msg to null)
+        }
+    }
+
+    fun setAppLock(enabled: Boolean, pinHash: String, biometricEnabled: Boolean) {
+        viewModelScope.launch {
+            repository.setAppLock(enabled, pinHash, biometricEnabled)
+        }
+    }
+
+    fun setReminderNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setReminderNotificationsEnabled(enabled)
+            _snackbarEvents.tryEmit(if (enabled) "রিমাইন্ডার চালু হয়েছে" else "রিমাইন্ডার বন্ধ হয়েছে")
+        }
+    }
+
+    fun togglePinnedProduct(productId: Long) {
+        viewModelScope.launch {
+            repository.togglePinnedProduct(productId)
+        }
+    }
+
+    fun setCustomModuleOrder(routes: List<String>) {
+        viewModelScope.launch {
+            repository.setCustomModuleOrder(routes)
+            _snackbarEvents.tryEmit("হোম শর্টকাট ক্রম আপডেট হয়েছে")
         }
     }
 

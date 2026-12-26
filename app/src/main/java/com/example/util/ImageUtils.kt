@@ -254,6 +254,103 @@ object ImageUtils {
         context: Context,
         productId: Long,
         base64Data: String
+    ): String = restoreImageFromBase64(
+        context = context,
+        subdir = "products",
+        fileName = "prod_cloud_${productId}.jpg",
+        base64Data = base64Data
+    )
+
+    suspend fun encodeReceiptPhotoToBase64(filePath: String): String =
+        encodeFileToBase64(filePath = filePath, maxDim = 480, maxLength = 120_000)
+
+    suspend fun restoreReceiptPhotoFromBase64(
+        context: Context,
+        entryId: Long,
+        base64Data: String
+    ): String = restoreImageFromBase64(
+        context = context,
+        subdir = "receipts",
+        fileName = "receipt_cloud_${entryId}.jpg",
+        base64Data = base64Data
+    )
+
+    suspend fun encodeThemePhotoToBase64(filePath: String): String =
+        encodeFileToBase64(filePath = filePath, maxDim = 640, maxLength = 120_000)
+
+    suspend fun restoreThemePhotoFromBase64(
+        context: Context,
+        base64Data: String
+    ): String = restoreImageFromBase64(
+        context = context,
+        subdir = "themes",
+        fileName = "theme_bg_cloud.jpg",
+        base64Data = base64Data
+    )
+
+    private suspend fun encodeFileToBase64(
+        filePath: String,
+        maxDim: Int,
+        maxLength: Int
+    ): String = withContext(Dispatchers.IO) {
+        try {
+            if (filePath.isBlank()) return@withContext ""
+            val file = File(filePath)
+            if (!file.exists()) return@withContext ""
+
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+
+            var inSampleSize = 1
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW > maxDim || srcH > maxDim) {
+                val halfW = srcW / 2
+                val halfH = srcH / 2
+                while ((halfW / inSampleSize) >= maxDim && (halfH / inSampleSize) >= maxDim) {
+                    inSampleSize *= 2
+                }
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
+            val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+                ?: return@withContext ""
+
+            val scale = max(decoded.width, decoded.height).let {
+                if (it > maxDim) maxDim.toFloat() / it.toFloat() else 1f
+            }
+            val thumb = if (scale < 1f) {
+                val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                    if (it != decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+
+            var encoded = ""
+            for (quality in intArrayOf(65, 50, 38, 28, 20)) {
+                val baos = ByteArrayOutputStream()
+                thumb.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                val candidate = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                if (candidate.length <= maxLength) {
+                    encoded = candidate
+                    break
+                }
+            }
+            thumb.recycle()
+            encoded
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private suspend fun restoreImageFromBase64(
+        context: Context,
+        subdir: String,
+        fileName: String,
+        base64Data: String
     ): String = withContext(Dispatchers.IO) {
         try {
             if (base64Data.isBlank()) return@withContext ""
@@ -263,10 +360,10 @@ object ImageUtils {
                 ?: return@withContext ""
             bitmap.recycle()
 
-            val productsDir = File(context.filesDir, "products").apply {
+            val dir = File(context.filesDir, subdir).apply {
                 if (!exists()) mkdirs()
             }
-            val outFile = File(productsDir, "prod_cloud_${productId}.jpg")
+            val outFile = File(dir, fileName)
             FileOutputStream(outFile).use { fos ->
                 fos.write(bytes)
             }

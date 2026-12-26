@@ -49,6 +49,9 @@ interface LedgerDao {
     @Query("SELECT * FROM ledger_entries")
     suspend fun getAllOnce(): List<LedgerEntryEntity>
 
+    @Query("SELECT * FROM ledger_entries WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): LedgerEntryEntity?
+
     @Query("SELECT * FROM ledger_entries WHERE customerId = :customerId ORDER BY timestamp ASC, id ASC")
     suspend fun getForCustomerOnce(customerId: Long): List<LedgerEntryEntity>
 
@@ -93,6 +96,9 @@ interface SupplierDao {
 
     @Query("SELECT * FROM supplier_transactions ORDER BY timestamp DESC")
     fun observeAllTransactions(): Flow<List<SupplierTransactionEntity>>
+
+    @Query("SELECT * FROM supplier_transactions WHERE id = :id LIMIT 1")
+    suspend fun getTransactionById(id: Long): SupplierTransactionEntity?
 
     @Query("SELECT * FROM supplier_transactions WHERE supplierId = :supplierId ORDER BY timestamp DESC")
     suspend fun getTransactionsForSupplier(supplierId: Long): List<SupplierTransactionEntity>
@@ -247,6 +253,9 @@ interface PurchaseDao {
     @Query("SELECT * FROM purchases ORDER BY timestamp DESC, id DESC")
     fun observeAll(): Flow<List<PurchaseEntity>>
 
+    @Query("SELECT * FROM purchases WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): PurchaseEntity?
+
     @Query("SELECT * FROM purchases")
     suspend fun getAllOnce(): List<PurchaseEntity>
 
@@ -267,6 +276,9 @@ interface PurchaseDao {
 interface StaffDao {
     @Query("SELECT * FROM staff ORDER BY joinedAt ASC")
     fun observeAllStaff(): Flow<List<StaffEntity>>
+
+    @Query("SELECT * FROM staff WHERE id = :id LIMIT 1")
+    suspend fun getStaffById(id: Long): StaffEntity?
 
     @Query("SELECT * FROM staff")
     suspend fun getAllStaffOnce(): List<StaffEntity>
@@ -292,6 +304,9 @@ interface StaffDao {
     @Query("SELECT * FROM staff_attendance")
     suspend fun getAllAttendanceOnce(): List<StaffAttendanceEntity>
 
+    @Query("SELECT * FROM staff_attendance WHERE id = :id LIMIT 1")
+    suspend fun getAttendanceById(id: Long): StaffAttendanceEntity?
+
     @Query("SELECT * FROM staff_attendance WHERE staffId = :staffId AND dateKey = :dateKey LIMIT 1")
     suspend fun getAttendance(staffId: Long, dateKey: String): StaffAttendanceEntity?
 
@@ -309,6 +324,9 @@ interface StaffDao {
 
     @Query("SELECT * FROM staff_advances ORDER BY timestamp DESC")
     fun observeAllAdvances(): Flow<List<StaffAdvanceEntity>>
+
+    @Query("SELECT * FROM staff_advances WHERE id = :id LIMIT 1")
+    suspend fun getAdvanceById(id: Long): StaffAdvanceEntity?
 
     @Query("SELECT * FROM staff_advances")
     suspend fun getAllAdvancesOnce(): List<StaffAdvanceEntity>
@@ -333,6 +351,9 @@ interface StaffDao {
 
     @Query("SELECT * FROM staff_salary_payments")
     suspend fun getAllSalaryPaymentsOnce(): List<StaffSalaryPaymentEntity>
+
+    @Query("SELECT * FROM staff_salary_payments WHERE id = :id LIMIT 1")
+    suspend fun getSalaryPaymentById(id: Long): StaffSalaryPaymentEntity?
 
     @Query("SELECT * FROM staff_salary_payments WHERE staffId = :staffId AND yearMonth = :yearMonth LIMIT 1")
     suspend fun getSalaryPayment(staffId: Long, yearMonth: String): StaffSalaryPaymentEntity?
@@ -400,6 +421,42 @@ interface NoteAndNotificationDao {
     @Query("DELETE FROM app_notifications WHERE id IN (:ids)")
     suspend fun deleteNotificationsByIds(ids: List<Long>)
 
+    @Query("SELECT * FROM business_notes WHERE id = :id LIMIT 1")
+    suspend fun getNoteById(id: Long): BusinessNoteEntity?
+
+    @Query("SELECT * FROM app_notifications WHERE id = :id LIMIT 1")
+    suspend fun getNotificationById(id: Long): AppNotificationEntity?
+
     @Query("DELETE FROM app_notifications")
     suspend fun clearNotifications()
+}
+
+@Dao
+interface PendingSyncOpDao {
+    @Query("SELECT COUNT(*) FROM pending_sync_ops")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM pending_sync_ops")
+    suspend fun getCountOnce(): Int
+
+    @Query("SELECT * FROM pending_sync_ops ORDER BY updatedAt ASC")
+    suspend fun getAllOnce(): List<PendingSyncOpEntity>
+
+    @Query("SELECT * FROM pending_sync_ops WHERE collection = :collection")
+    suspend fun getAllForCollectionOnce(collection: String): List<PendingSyncOpEntity>
+
+    @Query("SELECT * FROM pending_sync_ops WHERE collection = :collection AND docId = :docId LIMIT 1")
+    suspend fun getOp(collection: String, docId: Long): PendingSyncOpEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(op: PendingSyncOpEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(ops: List<PendingSyncOpEntity>)
+
+    @Query("DELETE FROM pending_sync_ops WHERE collection = :collection AND docId = :docId AND updatedAt <= :expectedUpdatedAt")
+    suspend fun deleteIfUnchanged(collection: String, docId: Long, expectedUpdatedAt: Long)
+
+    @Query("DELETE FROM pending_sync_ops")
+    suspend fun clearAll()
 }

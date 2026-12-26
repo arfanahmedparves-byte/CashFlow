@@ -50,6 +50,7 @@ fun CustomerLedgerScreen(
     customer: CustomerEntity?,
     entries: List<LedgerEntryEntity>,
     settings: ShopSettings,
+    marketAreaOptions: List<String> = emptyList(),
     onBack: () -> Unit,
     onAddEntry: (
         type: LedgerType,
@@ -67,6 +68,7 @@ fun CustomerLedgerScreen(
     onDeleteCustomer: () -> Unit,
     onUpdatePromisedDate: (Long?) -> Unit,
     onCompressPhoto: suspend (Uri) -> String?,
+    onCustomerCalled: (Long) -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -77,7 +79,7 @@ fun CustomerLedgerScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showEntrySheet by remember { mutableStateOf(false) }
     var showPromisedDatePicker by remember { mutableStateOf(false) }
-    var showTagadaDialog by remember { mutableStateOf(false) }
+    var showMessageDialog by remember { mutableStateOf(false) }
     var showEditCustomerModal by remember { mutableStateOf(false) }
     var showDeleteCustomerConfirm by remember { mutableStateOf(false) }
     var zoomPhotoPath by remember { mutableStateOf<String?>(null) }
@@ -111,14 +113,66 @@ fun CustomerLedgerScreen(
             .maxWithOrNull(compareBy<LedgerEntryEntity> { it.timestamp }.thenBy { it.id })
     }
 
-    fun buildCurrentTagadaMessage(): String {
+    fun buildCurrentCustomerMessage(): String {
         val c = customer ?: return ""
-        return PrintHelper.buildTagadaMessage(
-            shopName = settings.shopName,
+        val paidAmount = (lastPaymentEntry?.depositAmount ?: 0.0).coerceAtLeast(0.0)
+        val currentDue = c.currentBalance.coerceAtLeast(0.0)
+        val previousDue = (c.currentBalance + paidAmount).coerceAtLeast(0.0)
+        return PrintHelper.buildCustomerAccountMessage(
             customerName = c.name,
-            dueAmount = c.currentBalance.coerceAtLeast(0.0),
-            lastPaymentDateMillis = lastPaymentEntry?.timestamp,
-            lastPaymentAmount = lastPaymentEntry?.depositAmount ?: 0.0
+            previousBalance = previousDue,
+            paidAmount = paidAmount,
+            currentBalance = currentDue
+        )
+    }
+
+    fun openSmsWithCustomerMessage() {
+        val c = customer ?: return
+        val msg = buildCurrentCustomerMessage()
+        val cleanPhone = BengaliFormat.toEnglishDigits(c.phone).filter { it.isDigit() || it == '+' }
+        if (cleanPhone.isBlank()) {
+            onShowMessage("কাস্টমারের ফোন নম্বর পাওয়া যায়নি")
+            showMessageDialog = true
+            return
+        }
+        val smsIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$cleanPhone")).apply {
+            putExtra("sms_body", msg)
+            putExtra(Intent.EXTRA_TEXT, msg)
+        }
+        try {
+            context.startActivity(smsIntent)
+        } catch (_: Exception) {
+            showMessageDialog = true
+        }
+    }
+
+    fun dialCurrentCustomer() {
+        val c = customer ?: return
+        val cleanPhone = BengaliFormat.toEnglishDigits(c.phone).filter { it.isDigit() || it == '+' }
+        if (cleanPhone.isBlank()) {
+            onShowMessage("কাস্টমারের ফোন নম্বর পাওয়া যায়নি")
+            return
+        }
+        try {
+            onCustomerCalled(c.id)
+            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleanPhone")))
+        } catch (_: Exception) {
+            onShowMessage("ডায়ালার খোলা যায়নি")
+        }
+    }
+
+    fun openCurrentCustomerMap() {
+        val c = customer ?: return
+        if (c.locationUrl.isBlank() && c.address.isBlank() && c.marketArea.isBlank()) {
+            onShowMessage("ম্যাপ লিংক বা ঠিকানা যুক্ত করতে কাস্টমার এডিট করুন")
+            return
+        }
+        openCustomerMap(
+            context = context,
+            locationUrl = c.locationUrl,
+            address = c.address,
+            marketArea = c.marketArea,
+            onError = onShowMessage
         )
     }
 
@@ -185,15 +239,23 @@ fun CustomerLedgerScreen(
                                     leadingIcon = { Icon(Icons.Outlined.Call, contentDescription = null) },
                                     onClick = {
                                         showOverflowMenu = false
-                                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${customer.phone}")))
+                                        dialCurrentCustomer()
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("তাগাদা মেসেজ") },
+                                    text = { Text("ম্যাপে রাস্তা দেখুন") },
+                                    leadingIcon = { Icon(Icons.Outlined.Map, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        openCurrentCustomerMap()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("মেসেজ") },
                                     leadingIcon = { Icon(Icons.Outlined.Sms, contentDescription = null) },
                                     onClick = {
                                         showOverflowMenu = false
-                                        showTagadaDialog = true
+                                        openSmsWithCustomerMessage()
                                     }
                                 )
                                 DropdownMenuItem(
@@ -327,25 +389,27 @@ fun CustomerLedgerScreen(
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        if (customer.address.isNotBlank()) {
+                        if (customer.address.isNotBlank() || customer.locationUrl.isNotBlank()) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                modifier = Modifier.padding(top = 1.dp)
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .clickable { openCurrentCustomerMap() }
+                                    .testTag("customer_ledger_address")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.LocationOn,
-                                    contentDescription = "ঠিকানা",
-                                    tint = ext.mutedText,
+                                    imageVector = if (customer.locationUrl.isNotBlank()) Icons.Filled.Map else Icons.Outlined.LocationOn,
+                                    contentDescription = "ঠিকানা ও ম্যাপ",
+                                    tint = if (customer.locationUrl.isNotBlank()) MaterialTheme.colorScheme.primary else ext.mutedText,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = customer.address.trim(),
+                                    text = customer.address.trim().ifBlank { "গুগল ম্যাপ লোকেশন সেভ করা আছে" },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = ext.mutedText,
+                                    color = if (customer.locationUrl.isNotBlank()) MaterialTheme.colorScheme.primary else ext.mutedText,
                                     maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.testTag("customer_ledger_address")
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -361,13 +425,11 @@ fun CustomerLedgerScreen(
                             color = balColor
                         )
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(0.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
-                                onClick = {
-                                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${customer.phone}")))
-                                },
+                                onClick = { dialCurrentCustomer() },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("ledger_header_call_btn")
@@ -379,14 +441,26 @@ fun CustomerLedgerScreen(
                                 )
                             }
                             IconButton(
-                                onClick = { showTagadaDialog = true },
+                                onClick = { openCurrentCustomerMap() },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("ledger_header_map_btn")
+                            ) {
+                                Icon(
+                                    imageVector = if (customer.locationUrl.isNotBlank()) Icons.Filled.Directions else Icons.Outlined.Map,
+                                    contentDescription = "ম্যাপে রাস্তা দেখুন",
+                                    tint = if (customer.locationUrl.isNotBlank()) ext.success else MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            IconButton(
+                                onClick = { openSmsWithCustomerMessage() },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("ledger_header_msg_btn")
                             ) {
                                 Icon(
                                     Icons.Outlined.MailOutline,
-                                    contentDescription = "মেসেজ / তাগাদা",
+                                    contentDescription = "মেসেজ",
                                     tint = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -398,7 +472,7 @@ fun CustomerLedgerScreen(
 
             HorizontalDivider(color = ext.cardBorder)
 
-            // 2. 2-Column Action Strip: পরিশোধের তারিখ দিয়েছে | তাগাদা মেসেজ
+            // 2. 2-Column Action Strip: পরিশোধের তারিখ দিয়েছে | মেসেজ
             Surface(color = MaterialTheme.colorScheme.surface) {
                 Row(
                     modifier = Modifier
@@ -439,8 +513,9 @@ fun CustomerLedgerScreen(
                         modifier = Modifier
                             .weight(1f)
                             .minimumInteractiveComponentSize()
-                            .clickable { showTagadaDialog = true }
-                            .padding(vertical = 7.dp, horizontal = 4.dp),
+                            .clickable { openSmsWithCustomerMessage() }
+                            .padding(vertical = 7.dp, horizontal = 4.dp)
+                            .testTag("ledger_action_message_btn"),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -452,7 +527,7 @@ fun CustomerLedgerScreen(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "তাগাদা মেসেজ",
+                            text = "মেসেজ",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1
@@ -713,15 +788,24 @@ fun CustomerLedgerScreen(
     }
 
     if (showEditCustomerModal && customer != null) {
+        var editedMarketArea by remember(customer) { mutableStateOf(customer.marketArea) }
+        var editedLocationUrl by remember(customer) { mutableStateOf(customer.locationUrl) }
         AddCustomerModal(
             existingCustomer = customer,
+            marketAreaOptions = marketAreaOptions,
+            showMarketAreaField = true,
+            onSaveMarketArea = { editedMarketArea = it },
+            showLocationUrlField = true,
+            onSaveLocationUrl = { editedLocationUrl = it },
             onDismiss = { showEditCustomerModal = false },
             onSave = { name, phone, address, _ ->
                 onUpdateCustomer(
                     customer.copy(
                         name = name.trim(),
                         phone = phone.trim(),
-                        address = address.trim()
+                        address = address.trim(),
+                        marketArea = editedMarketArea.trim(),
+                        locationUrl = editedLocationUrl.trim()
                     )
                 )
                 showEditCustomerModal = false
@@ -758,12 +842,12 @@ fun CustomerLedgerScreen(
         }
     }
 
-    // Tagada Message Dialog
-    if (showTagadaDialog && customer != null) {
-        val msg = buildCurrentTagadaMessage()
+    // Fallback Customer Account Message Dialog (when SMS app unavailable or no phone number)
+    if (showMessageDialog && customer != null) {
+        val msg = buildCurrentCustomerMessage()
         AlertDialog(
-            onDismissRequest = { showTagadaDialog = false },
-            title = { Text("তাগাদা মেসেজ") },
+            onDismissRequest = { showMessageDialog = false },
+            title = { Text("মেসেজ") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Surface(shape = RoundedCornerShape(10.dp), color = ext.subtleSurface) {
@@ -774,9 +858,9 @@ fun CustomerLedgerScreen(
             confirmButton = {
                 Button(onClick = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("Tagada", msg))
-                    onShowMessage("তাগাদা মেসেজ কপি হয়েছে")
-                    showTagadaDialog = false
+                    cm.setPrimaryClip(ClipData.newPlainText("Message", msg))
+                    onShowMessage("মেসেজ কপি হয়েছে")
+                    showMessageDialog = false
                 }) { Text("কপি করুন") }
             },
             dismissButton = {
@@ -785,9 +869,9 @@ fun CustomerLedgerScreen(
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, msg)
                     }
-                    context.startActivity(Intent.createChooser(share, "তাগাদা মেসেজ পাঠান"))
-                    showTagadaDialog = false
-                }) { Text("SMS / শেয়ার") }
+                    context.startActivity(Intent.createChooser(share, "মেসেজ পাঠান"))
+                    showMessageDialog = false
+                }) { Text("শেয়ার করুন") }
             }
         )
     }

@@ -36,7 +36,15 @@ data class CloudUserProfile(
     val themeAccentHex: String = ThemeDefaults.ACCENT_HEX,
     val themeBgHex: String = ThemeDefaults.BG_HEX,
     val themePhotoOpacity: Float = ThemeDefaults.PHOTO_OPACITY,
-    val themePhotoTarget: String = ThemeDefaults.PHOTO_TARGET
+    val themePhotoTarget: String = ThemeDefaults.PHOTO_TARGET,
+    val themePhotoData: String = "",
+    val appLanguage: String? = null,
+    val appLockEnabled: Boolean? = null,
+    val appLockPinHash: String? = null,
+    val appLockBiometricEnabled: Boolean? = null,
+    val reminderNotificationsEnabled: Boolean? = null,
+    val pinnedProductIdsCsv: String? = null,
+    val customModuleOrderCsv: String? = null
 )
 
 data class ProfileSyncOutcome(
@@ -44,7 +52,13 @@ data class ProfileSyncOutcome(
     val profile: CloudUserProfile
 )
 
+data class CloudCollectionSnapshot(
+    val docs: List<DocumentSnapshot>,
+    val isFromCache: Boolean
+)
+
 object CloudCollections {
+    const val USER_PROFILE = "userProfile"
     const val USERS = "users"
     const val CUSTOMERS = "customers"
     const val LEDGER_ENTRIES = "ledgerEntries"
@@ -61,6 +75,16 @@ object CloudCollections {
     const val STAFF_SALARY_PAYMENTS = "staffSalaryPayments"
     const val NOTES = "notes"
     const val NOTIFICATIONS = "notifications"
+    const val MARKET_SCHEDULES = "marketSchedules"
+    const val CASH_CLOSINGS = "cashClosings"
+    const val STOCK_ADJUSTMENTS = "stockAdjustments"
+    const val WAREHOUSE_STOCK = "warehouseStock"
+    const val STOCK_TRANSFERS = "stockTransfers"
+    const val PAYMENT_BREAKDOWNS = "paymentBreakdowns"
+    const val CHEQUE_INSTALLMENTS = "chequeInstallments"
+    const val TRASH_ITEMS = "trashItems"
+    const val PRODUCT_BUNDLES = "productBundles"
+    const val MESSAGE_TEMPLATES = "messageTemplates"
 
     val ALL_SUBCOLLECTIONS = listOf(
         CUSTOMERS,
@@ -77,7 +101,17 @@ object CloudCollections {
         STAFF_ADVANCES,
         STAFF_SALARY_PAYMENTS,
         NOTES,
-        NOTIFICATIONS
+        NOTIFICATIONS,
+        MARKET_SCHEDULES,
+        CASH_CLOSINGS,
+        STOCK_ADJUSTMENTS,
+        WAREHOUSE_STOCK,
+        STOCK_TRANSFERS,
+        PAYMENT_BREAKDOWNS,
+        CHEQUE_INSTALLMENTS,
+        TRASH_ITEMS,
+        PRODUCT_BUNDLES,
+        MESSAGE_TEMPLATES
     )
 }
 
@@ -138,15 +172,21 @@ class FirestoreCloudSync(
         )
     }
 
-    fun observeSubcollection(uid: String, collection: String): Flow<List<DocumentSnapshot>> = flow {
+    fun observeSubcollection(uid: String, collection: String): Flow<CloudCollectionSnapshot> = flow {
         val activeUid = requireActiveUid(uid)
         val colRef = db.collection(CloudCollections.USERS).document(activeUid).collection(collection)
         val path = colRef.path
         emitAll(
             colRef.snapshots()
                 .map { snapshot ->
-                    markKnownAll(collection, snapshot.documents)
-                    snapshot.documents
+                    val fromCache = snapshot.metadata.isFromCache
+                    if (!fromCache) {
+                        markKnownAll(collection, snapshot.documents)
+                    }
+                    CloudCollectionSnapshot(
+                        docs = snapshot.documents,
+                        isFromCache = fromCache
+                    )
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -215,6 +255,13 @@ class FirestoreCloudSync(
                     put("themeBgHex", localSettings.themeBgHex)
                     put("themePhotoOpacity", localSettings.themePhotoOpacity.toDouble())
                     put("themePhotoTarget", localSettings.themePhotoTarget)
+                    put("appLanguage", if (localSettings.appLanguage == "en") "en" else "bn")
+                    put("appLockEnabled", localSettings.appLockEnabled)
+                    put("appLockPinHash", localSettings.appLockPinHash.take(128))
+                    put("appLockBiometricEnabled", localSettings.appLockBiometricEnabled)
+                    put("reminderNotificationsEnabled", localSettings.reminderNotificationsEnabled)
+                    put("pinnedProductIds", localSettings.pinnedProductIds.sorted().joinToString(",").take(1000))
+                    put("customModuleOrder", localSettings.customModuleOrder.joinToString(",").take(1000))
                     put("createdAt", FieldValue.serverTimestamp())
                     put("updatedAt", FieldValue.serverTimestamp())
                 }
@@ -236,7 +283,14 @@ class FirestoreCloudSync(
                             themeAccentHex = localSettings.themeAccentHex,
                             themeBgHex = localSettings.themeBgHex,
                             themePhotoOpacity = localSettings.themePhotoOpacity,
-                            themePhotoTarget = localSettings.themePhotoTarget
+                            themePhotoTarget = localSettings.themePhotoTarget,
+                            appLanguage = if (localSettings.appLanguage == "en") "en" else "bn",
+                            appLockEnabled = localSettings.appLockEnabled,
+                            appLockPinHash = localSettings.appLockPinHash.take(128),
+                            appLockBiometricEnabled = localSettings.appLockBiometricEnabled,
+                            reminderNotificationsEnabled = localSettings.reminderNotificationsEnabled,
+                            pinnedProductIdsCsv = localSettings.pinnedProductIds.sorted().joinToString(",").take(1000),
+                            customModuleOrderCsv = localSettings.customModuleOrder.joinToString(",").take(1000)
                         )
                     )
                 )
@@ -347,6 +401,48 @@ class FirestoreCloudSync(
         }
     }
 
+    suspend fun updateUserProfileAllSettings(
+        uid: String,
+        settings: ShopSettings,
+        themePhotoData: String? = null
+    ): Result<Unit> {
+        val docPath = "${CloudCollections.USERS}/$uid"
+        return try {
+            val activeUid = requireActiveUid(uid)
+            val updateMap = buildMap<String, Any> {
+                put("shopName", settings.shopName.ifBlank { ThemeDefaults.APP_NAME }.take(120))
+                put("shopPhone", settings.shopPhone.take(40))
+                put("shopAddress", settings.shopAddress.take(200))
+                put("darkMode", settings.isDarkMode)
+                put("themePrimaryHex", settings.themePrimaryHex)
+                put("themeSecondaryHex", settings.themeSecondaryHex)
+                put("themeAccentHex", settings.themeAccentHex)
+                put("themeBgHex", settings.themeBgHex)
+                put("themePhotoOpacity", settings.themePhotoOpacity.coerceIn(0.05f, 0.90f).toDouble())
+                put("themePhotoTarget", validEnum(settings.themePhotoTarget, listOf("BOTH", "BACKGROUND", "HEADER"), ThemeDefaults.PHOTO_TARGET))
+                if (themePhotoData != null) {
+                    put("themePhotoData", themePhotoData.take(150000))
+                }
+                put("appLanguage", if (settings.appLanguage == "en") "en" else "bn")
+                put("appLockEnabled", settings.appLockEnabled)
+                put("appLockPinHash", settings.appLockPinHash.take(128))
+                put("appLockBiometricEnabled", settings.appLockBiometricEnabled)
+                put("reminderNotificationsEnabled", settings.reminderNotificationsEnabled)
+                put("pinnedProductIds", settings.pinnedProductIds.sorted().joinToString(",").take(1000))
+                put("customModuleOrder", settings.customModuleOrder.joinToString(",").take(1000))
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.collection(CloudCollections.USERS).document(activeUid)
+                .update(updateMap).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun createDoc(
         uid: String,
         collection: String,
@@ -364,6 +460,38 @@ class FirestoreCloudSync(
                 .document(docKey)
                 .set(createMap)
                 .await()
+            markKnown(collection, docKey)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createDocIfMissing(
+        uid: String,
+        collection: String,
+        docId: Long,
+        createMap: Map<String, Any>
+    ): Result<Unit> {
+        val docKey = docId.toString()
+        val path = "${CloudCollections.USERS}/$uid/$collection/$docKey"
+        return try {
+            val activeUid = requireActiveUid(uid)
+            require(docId > 0L) { "Document ID must be positive" }
+            val docRef = db.collection(CloudCollections.USERS)
+                .document(activeUid)
+                .collection(collection)
+                .document(docKey)
+            if (knownDocIds[collection]?.contains(docKey) == true) {
+                return Result.success(Unit)
+            }
+            val exists = docRef.get(Source.SERVER).await().exists()
+            if (!exists) {
+                docRef.set(createMap).await()
+            }
             markKnown(collection, docKey)
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -403,7 +531,7 @@ class FirestoreCloudSync(
                     }
                 }
             } else {
-                val snap = docRef.get().await()
+                val snap = docRef.get(Source.SERVER).await()
                 if (snap.exists()) {
                     docRef.update(updateMap).await()
                 } else {
@@ -473,6 +601,9 @@ class FirestoreCloudSync(
             put("name", c.name.trim().ifBlank { "কাস্টমার" }.take(120))
             put("phone", c.phone.trim().take(40))
             put("address", c.address.trim().take(250))
+            put("marketArea", c.marketArea.trim().take(120))
+            put("locationUrl", c.locationUrl.trim().take(500))
+            put("creditLimit", c.creditLimit.coerceAtLeast(0.0))
             put("openingBalance", c.openingBalance)
             put("currentBalance", c.currentBalance)
             c.promisedPayDateMillis?.takeIf { it >= 0L }?.let { put("promisedPayDateMillis", it) }
@@ -485,35 +616,90 @@ class FirestoreCloudSync(
             "name" to c.name.trim().ifBlank { "কাস্টমার" }.take(120),
             "phone" to c.phone.trim().take(40),
             "address" to c.address.trim().take(250),
+            "marketArea" to c.marketArea.trim().take(120),
+            "locationUrl" to c.locationUrl.trim().take(500),
+            "creditLimit" to c.creditLimit.coerceAtLeast(0.0),
             "openingBalance" to c.openingBalance,
             "currentBalance" to c.currentBalance,
             "promisedPayDateMillis" to (c.promisedPayDateMillis?.takeIf { it >= 0L } ?: FieldValue.delete()),
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
-        fun ledgerEntryCreateMap(e: LedgerEntryEntity): Map<String, Any> = mapOf(
-            "customerId" to e.customerId.coerceAtLeast(0L),
-            "type" to validEnum(e.type, LedgerType.entries.map { it.name }, LedgerType.SALE.name),
-            "saleAmount" to e.saleAmount.coerceAtLeast(0.0),
-            "depositAmount" to e.depositAmount.coerceAtLeast(0.0),
-            "balanceAfter" to e.balanceAfter,
-            "description" to e.description.take(500),
-            "paymentMethod" to e.paymentMethod.take(60),
-            "txTimestamp" to e.timestamp.coerceAtLeast(0L),
+        fun marketScheduleCreateMap(m: MarketScheduleEntity): Map<String, Any> = mapOf(
+            "areaName" to m.areaName.trim().ifBlank { "বাজার" }.take(120),
+            "subLocation" to m.subLocation.trim().take(200),
+            "offDays" to m.offDays.trim().take(60),
+            "haatDays" to m.haatDays.trim().take(60),
+            "haatTimeOrNote" to m.haatTimeOrNote.trim().take(400),
+            "localUpdatedAt" to m.updatedAt.coerceAtLeast(0L),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
-        fun ledgerEntryUpdateMap(e: LedgerEntryEntity): Map<String, Any> = mapOf(
-            "type" to validEnum(e.type, LedgerType.entries.map { it.name }, LedgerType.SALE.name),
-            "saleAmount" to e.saleAmount.coerceAtLeast(0.0),
-            "depositAmount" to e.depositAmount.coerceAtLeast(0.0),
-            "balanceAfter" to e.balanceAfter,
-            "description" to e.description.take(500),
-            "paymentMethod" to e.paymentMethod.take(60),
-            "txTimestamp" to e.timestamp.coerceAtLeast(0L),
+        fun marketScheduleUpdateMap(m: MarketScheduleEntity): Map<String, Any> = mapOf(
+            "areaName" to m.areaName.trim().ifBlank { "বাজার" }.take(120),
+            "subLocation" to m.subLocation.trim().take(200),
+            "offDays" to m.offDays.trim().take(60),
+            "haatDays" to m.haatDays.trim().take(60),
+            "haatTimeOrNote" to m.haatTimeOrNote.trim().take(400),
+            "localUpdatedAt" to m.updatedAt.coerceAtLeast(0L),
             "updatedAt" to FieldValue.serverTimestamp()
         )
+
+        fun cashClosingCreateMap(c: CashClosingEntity): Map<String, Any> = mapOf(
+            "dateKey" to c.dateKey.trim().ifBlank { "unknown" }.take(30),
+            "openingCash" to c.openingCash,
+            "cashSales" to c.cashSales,
+            "collections" to c.collections,
+            "expensesAndPurchases" to c.expensesAndPurchases,
+            "expectedCash" to c.expectedCash,
+            "countedCash" to c.countedCash,
+            "difference" to c.difference,
+            "note" to c.note.trim().take(500),
+            "txTimestamp" to c.timestamp.coerceAtLeast(0L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun cashClosingUpdateMap(c: CashClosingEntity): Map<String, Any> = mapOf(
+            "dateKey" to c.dateKey.trim().ifBlank { "unknown" }.take(30),
+            "openingCash" to c.openingCash,
+            "cashSales" to c.cashSales,
+            "collections" to c.collections,
+            "expensesAndPurchases" to c.expensesAndPurchases,
+            "expectedCash" to c.expectedCash,
+            "countedCash" to c.countedCash,
+            "difference" to c.difference,
+            "note" to c.note.trim().take(500),
+            "txTimestamp" to c.timestamp.coerceAtLeast(0L),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun ledgerEntryCreateMap(e: LedgerEntryEntity, photoData: String = ""): Map<String, Any> = buildMap {
+            put("customerId", e.customerId.coerceAtLeast(0L))
+            put("type", validEnum(e.type, LedgerType.entries.map { it.name }, LedgerType.SALE.name))
+            put("saleAmount", e.saleAmount.coerceAtLeast(0.0))
+            put("depositAmount", e.depositAmount.coerceAtLeast(0.0))
+            put("balanceAfter", e.balanceAfter)
+            put("description", e.description.take(500))
+            put("paymentMethod", e.paymentMethod.take(60))
+            put("txTimestamp", e.timestamp.coerceAtLeast(0L))
+            if (photoData.isNotBlank()) put("photoData", photoData.take(150000))
+            put("createdAt", FieldValue.serverTimestamp())
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
+
+        fun ledgerEntryUpdateMap(e: LedgerEntryEntity, photoData: String = ""): Map<String, Any> = buildMap {
+            put("type", validEnum(e.type, LedgerType.entries.map { it.name }, LedgerType.SALE.name))
+            put("saleAmount", e.saleAmount.coerceAtLeast(0.0))
+            put("depositAmount", e.depositAmount.coerceAtLeast(0.0))
+            put("balanceAfter", e.balanceAfter)
+            put("description", e.description.take(500))
+            put("paymentMethod", e.paymentMethod.take(60))
+            put("txTimestamp", e.timestamp.coerceAtLeast(0L))
+            if (photoData.isNotBlank()) put("photoData", photoData.take(150000))
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
 
         fun supplierCreateMap(s: SupplierEntity): Map<String, Any> = mapOf(
             "name" to s.name.trim().ifBlank { "সাপ্লায়ার" }.take(120),
@@ -560,6 +746,8 @@ class FirestoreCloudSync(
             "stockUnit" to p.stockUnit.trim().ifBlank { "পিস" }.take(40),
             "purchasePrice" to p.purchasePrice.coerceAtLeast(0.0),
             "sellingPrice" to p.sellingPrice.coerceAtLeast(0.0),
+            "wholesalePrice" to p.wholesalePrice.coerceAtLeast(0.0),
+            "barcode" to p.barcode.trim().take(120),
             "stock" to p.stock.coerceAtLeast(0.0),
             "details" to p.details.trim().take(1000),
             "photoData" to p.photoData.take(150000),
@@ -575,6 +763,8 @@ class FirestoreCloudSync(
             "stockUnit" to p.stockUnit.trim().ifBlank { "পিস" }.take(40),
             "purchasePrice" to p.purchasePrice.coerceAtLeast(0.0),
             "sellingPrice" to p.sellingPrice.coerceAtLeast(0.0),
+            "wholesalePrice" to p.wholesalePrice.coerceAtLeast(0.0),
+            "barcode" to p.barcode.trim().take(120),
             "stock" to p.stock.coerceAtLeast(0.0),
             "details" to p.details.trim().take(1000),
             "photoData" to p.photoData.take(150000),
@@ -779,7 +969,15 @@ class FirestoreCloudSync(
                 doc.getString("themePhotoTarget").orEmpty(),
                 listOf("BOTH", "BACKGROUND", "HEADER"),
                 ThemeDefaults.PHOTO_TARGET
-            )
+            ),
+            themePhotoData = doc.getString("themePhotoData").orEmpty(),
+            appLanguage = doc.getString("appLanguage"),
+            appLockEnabled = doc.getBoolean("appLockEnabled"),
+            appLockPinHash = doc.getString("appLockPinHash"),
+            appLockBiometricEnabled = doc.getBoolean("appLockBiometricEnabled"),
+            reminderNotificationsEnabled = doc.getBoolean("reminderNotificationsEnabled"),
+            pinnedProductIdsCsv = doc.getString("pinnedProductIds"),
+            customModuleOrderCsv = doc.getString("customModuleOrder")
         )
 
         fun parseCustomer(doc: DocumentSnapshot): CustomerEntity? {
@@ -792,7 +990,40 @@ class FirestoreCloudSync(
                 openingBalance = (doc.get("openingBalance") as? Number)?.toDouble() ?: 0.0,
                 currentBalance = (doc.get("currentBalance") as? Number)?.toDouble() ?: 0.0,
                 promisedPayDateMillis = (doc.get("promisedPayDateMillis") as? Number)?.toLong(),
-                createdAt = (doc.get("localCreatedAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+                createdAt = (doc.get("localCreatedAt") as? Number)?.toLong() ?: System.currentTimeMillis(),
+                creditLimit = (doc.get("creditLimit") as? Number)?.toDouble() ?: 0.0,
+                marketArea = doc.getString("marketArea").orEmpty(),
+                locationUrl = doc.getString("locationUrl").orEmpty()
+            )
+        }
+
+        fun parseMarketSchedule(doc: DocumentSnapshot): MarketScheduleEntity? {
+            val id = doc.id.toLongOrNull() ?: return null
+            return MarketScheduleEntity(
+                id = id,
+                areaName = doc.getString("areaName").orEmpty(),
+                subLocation = doc.getString("subLocation").orEmpty(),
+                offDays = doc.getString("offDays").orEmpty(),
+                haatDays = doc.getString("haatDays").orEmpty(),
+                haatTimeOrNote = doc.getString("haatTimeOrNote").orEmpty(),
+                updatedAt = (doc.get("localUpdatedAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+            )
+        }
+
+        fun parseCashClosing(doc: DocumentSnapshot): CashClosingEntity? {
+            val id = doc.id.toLongOrNull() ?: return null
+            return CashClosingEntity(
+                id = id,
+                dateKey = doc.getString("dateKey").orEmpty(),
+                openingCash = (doc.get("openingCash") as? Number)?.toDouble() ?: 0.0,
+                cashSales = (doc.get("cashSales") as? Number)?.toDouble() ?: 0.0,
+                collections = (doc.get("collections") as? Number)?.toDouble() ?: 0.0,
+                expensesAndPurchases = (doc.get("expensesAndPurchases") as? Number)?.toDouble() ?: 0.0,
+                expectedCash = (doc.get("expectedCash") as? Number)?.toDouble() ?: 0.0,
+                countedCash = (doc.get("countedCash") as? Number)?.toDouble() ?: 0.0,
+                difference = (doc.get("difference") as? Number)?.toDouble() ?: 0.0,
+                note = doc.getString("note").orEmpty(),
+                timestamp = (doc.get("txTimestamp") as? Number)?.toLong() ?: System.currentTimeMillis()
             )
         }
 
@@ -858,7 +1089,9 @@ class FirestoreCloudSync(
                 stock = (doc.get("stock") as? Number)?.toDouble() ?: 0.0,
                 details = doc.getString("details").orEmpty(),
                 photoData = doc.getString("photoData").orEmpty(),
-                updatedAt = (doc.get("localUpdatedAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+                updatedAt = (doc.get("localUpdatedAt") as? Number)?.toLong() ?: System.currentTimeMillis(),
+                wholesalePrice = (doc.get("wholesalePrice") as? Number)?.toDouble() ?: 0.0,
+                barcode = doc.getString("barcode").orEmpty()
             )
         }
 
@@ -1000,6 +1233,297 @@ class FirestoreCloudSync(
                 type = if (rawType in listOf("DUE", "STOCK", "ORDER", "INFO")) rawType else "INFO",
                 isRead = doc.getBoolean("read") ?: false,
                 timestamp = (doc.get("txTimestamp") as? Number)?.toLong() ?: System.currentTimeMillis()
+            )
+        }
+
+        // ---- Remaining Smart Features Entities (100% Backup) ----
+        fun stockAdjustmentCreateMap(a: StockAdjustmentEntity): Map<String, Any> = buildMap {
+            put("kind", validEnum(a.kind, listOf(StockAdjustmentKind.SALE_RETURN, StockAdjustmentKind.PURCHASE_RETURN, StockAdjustmentKind.DAMAGE), StockAdjustmentKind.DAMAGE))
+            put("productId", a.productId.coerceAtLeast(0L))
+            put("productName", a.productName.ifBlank { "পণ্য" }.take(150))
+            a.partyId?.takeIf { it >= 0L }?.let { put("partyId", it) }
+            put("partyName", a.partyName.take(120))
+            put("quantity", a.quantity.coerceAtLeast(0.0))
+            put("unitPrice", a.unitPrice.coerceAtLeast(0.0))
+            put("totalAmount", a.totalAmount.coerceAtLeast(0.0))
+            put("reason", a.reason.take(400))
+            put("txTimestamp", a.timestamp.coerceAtLeast(0L))
+            put("createdAt", FieldValue.serverTimestamp())
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
+
+        fun stockAdjustmentUpdateMap(a: StockAdjustmentEntity): Map<String, Any> = buildMap {
+            put("kind", validEnum(a.kind, listOf(StockAdjustmentKind.SALE_RETURN, StockAdjustmentKind.PURCHASE_RETURN, StockAdjustmentKind.DAMAGE), StockAdjustmentKind.DAMAGE))
+            put("productId", a.productId.coerceAtLeast(0L))
+            put("productName", a.productName.ifBlank { "পণ্য" }.take(150))
+            a.partyId?.takeIf { it >= 0L }?.let { put("partyId", it) }
+            put("partyName", a.partyName.take(120))
+            put("quantity", a.quantity.coerceAtLeast(0.0))
+            put("unitPrice", a.unitPrice.coerceAtLeast(0.0))
+            put("totalAmount", a.totalAmount.coerceAtLeast(0.0))
+            put("reason", a.reason.take(400))
+            put("txTimestamp", a.timestamp.coerceAtLeast(0L))
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
+
+        fun parseStockAdjustment(doc: DocumentSnapshot): StockAdjustmentEntity? {
+            val id = doc.id.toLongOrNull() ?: return null
+            val rawKind = doc.getString("kind").orEmpty()
+            return StockAdjustmentEntity(
+                id = id,
+                kind = validEnum(rawKind, listOf(StockAdjustmentKind.SALE_RETURN, StockAdjustmentKind.PURCHASE_RETURN, StockAdjustmentKind.DAMAGE), StockAdjustmentKind.DAMAGE),
+                productId = (doc.get("productId") as? Number)?.toLong() ?: 0L,
+                productName = doc.getString("productName").orEmpty(),
+                partyId = (doc.get("partyId") as? Number)?.toLong(),
+                partyName = doc.getString("partyName").orEmpty(),
+                quantity = (doc.get("quantity") as? Number)?.toDouble() ?: 0.0,
+                unitPrice = (doc.get("unitPrice") as? Number)?.toDouble() ?: 0.0,
+                totalAmount = (doc.get("totalAmount") as? Number)?.toDouble() ?: 0.0,
+                reason = doc.getString("reason").orEmpty(),
+                timestamp = (doc.get("txTimestamp") as? Number)?.toLong() ?: System.currentTimeMillis()
+            )
+        }
+
+        fun warehouseStockCreateMap(w: WarehouseStockEntity): Map<String, Any> = mapOf(
+            "warehouseName" to w.warehouseName.trim().ifBlank { "গোডাউন" }.take(120),
+            "productId" to w.productId.coerceAtLeast(0L),
+            "productName" to w.productName.ifBlank { "পণ্য" }.take(150),
+            "quantity" to w.quantity.coerceAtLeast(0.0),
+            "localUpdatedAt" to w.updatedAt.coerceAtLeast(0L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun warehouseStockUpdateMap(w: WarehouseStockEntity): Map<String, Any> = mapOf(
+            "warehouseName" to w.warehouseName.trim().ifBlank { "গোডাউন" }.take(120),
+            "productId" to w.productId.coerceAtLeast(0L),
+            "productName" to w.productName.ifBlank { "পণ্য" }.take(150),
+            "quantity" to w.quantity.coerceAtLeast(0.0),
+            "localUpdatedAt" to w.updatedAt.coerceAtLeast(0L),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun parseWarehouseStock(doc: DocumentSnapshot): WarehouseStockEntity? {
+            val id = doc.id.toLongOrNull() ?: return null
+            return WarehouseStockEntity(
+                id = id,
+                warehouseName = doc.getString("warehouseName").orEmpty(),
+                productId = (doc.get("productId") as? Number)?.toLong() ?: 0L,
+                productName = doc.getString("productName").orEmpty(),
+                quantity = (doc.get("quantity") as? Number)?.toDouble() ?: 0.0,
+                updatedAt = (doc.get("localUpdatedAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+            )
+        }
+
+        fun stockTransferCreateMap(t: StockTransferEntity): Map<String, Any> = mapOf(
+            "productId" to t.productId.coerceAtLeast(0L),
+            "productName" to t.productName.ifBlank { "পণ্য" }.take(150),
+            "fromWarehouse" to t.fromWarehouse.take(120),
+            "toWarehouse" to t.toWarehouse.take(120),
+            "quantity" to t.quantity.coerceAtLeast(0.0),
+            "note" to t.note.take(400),
+            "txTimestamp" to t.timestamp.coerceAtLeast(0L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun parseStockTransfer(doc: DocumentSnapshot): StockTransferEntity? {
+            val id = doc.id.toLongOrNull() ?: return null
+            return StockTransferEntity(
+                id = id,
+                productId = (doc.get("productId") as? Number)?.toLong() ?: 0L,
+                productName = doc.getString("productName").orEmpty(),
+                fromWarehouse = doc.getString("fromWarehouse").orEmpty(),
+                toWarehouse = doc.getString("toWarehouse").orEmpty(),
+                quantity = (doc.get("quantity") as? Number)?.toDouble() ?: 0.0,
+                note = doc.getString("note").orEmpty(),
+                timestamp = (doc.get("txTimestamp") as? Number)?.toLong() ?: System.currentTimeMillis()
+            )
+        }
+
+        fun paymentBreakdownCreateMap(p: PaymentBreakdownEntity): Map<String, Any> = mapOf(
+            "partyName" to p.partyName.ifBlank { "সাধারণ" }.take(120),
+            "direction" to validEnum(p.direction, listOf("IN", "OUT"), "IN"),
+            "cashAmount" to p.cashAmount.coerceAtLeast(0.0),
+            "bkashAmount" to p.bkashAmount.coerceAtLeast(0.0),
+            "nagadAmount" to p.nagadAmount.coerceAtLeast(0.0),
+            "bankAmount" to p.bankAmount.coerceAtLeast(0.0),
+            "totalAmount" to p.totalAmount.coerceAtLeast(0.0),
+            "referenceNote" to p.referenceNote.take(400),
+            "txTimestamp" to p.timestamp.coerceAtLeast(0L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun paymentBreakdownUpdateMap(p: PaymentBreakdownEntity): Map<String, Any> = mapOf(
+            "partyName" to p.partyName.ifBlank { "সাধারণ" }.take(120),
+            "direction" to validEnum(p.direction, listOf("IN", "OUT"), "IN"),
+            "cashAmount" to p.cashAmount.coerceAtLeast(0.0),
+            "bkashAmount" to p.bkashAmount.coerceAtLeast(0.0),
+            "nagadAmount" to p.nagadAmount.coerceAtLeast(0.0),
+            "bankAmount" to p.bankAmount.coerceAtLeast(0.0),
+            "totalAmount" to p.totalAmount.coerceAtLeast(0.0),
+            "referenceNote" to p.referenceNote.take(400),
+            "txTimestamp" to p.timestamp.coerceAtLeast(0L),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun parsePaymentBreakdown(doc: DocumentSnapshot): PaymentBreakdownEntity? {
+            val id = doc.id.toLongOrNull() ?: return null
+            return PaymentBreakdownEntity(
+                id = id,
+                partyName = doc.getString("partyName").orEmpty(),
+                direction = validEnum(doc.getString("direction").orEmpty(), listOf("IN", "OUT"), "IN"),
+                cashAmount = (doc.get("cashAmount") as? Number)?.toDouble() ?: 0.0,
+                bkashAmount = (doc.get("bkashAmount") as? Number)?.toDouble() ?: 0.0,
+                nagadAmount = (doc.get("nagadAmount") as? Number)?.toDouble() ?: 0.0,
+                bankAmount = (doc.get("bankAmount") as? Number)?.toDouble() ?: 0.0,
+                totalAmount = (doc.get("totalAmount") as? Number)?.toDouble() ?: 0.0,
+                referenceNote = doc.getString("referenceNote").orEmpty(),
+                timestamp = (doc.get("txTimestamp") as? Number)?.toLong() ?: System.currentTimeMillis()
+            )
+        }
+
+        fun chequeInstallmentCreateMap(c: ChequeInstallmentEntity): Map<String, Any> = mapOf(
+            "kind" to validEnum(c.kind, listOf(ChequeKind.CHEQUE, ChequeKind.INSTALLMENT), ChequeKind.CHEQUE),
+            "partyName" to c.partyName.ifBlank { "পার্টি" }.take(120),
+            "phone" to c.phone.take(40),
+            "amount" to c.amount.coerceAtLeast(0.0),
+            "paidAmount" to c.paidAmount.coerceAtLeast(0.0),
+            "bankOrNote" to c.bankOrNote.take(400),
+            "dueDateMillis" to c.dueDateMillis.coerceAtLeast(0L),
+            "status" to validEnum(c.status, listOf(ChequeStatus.PENDING, ChequeStatus.CLEARED, ChequeStatus.BOUNCED), ChequeStatus.PENDING),
+            "txTimestamp" to c.timestamp.coerceAtLeast(0L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun chequeInstallmentUpdateMap(c: ChequeInstallmentEntity): Map<String, Any> = mapOf(
+            "kind" to validEnum(c.kind, listOf(ChequeKind.CHEQUE, ChequeKind.INSTALLMENT), ChequeKind.CHEQUE),
+            "partyName" to c.partyName.ifBlank { "পার্টি" }.take(120),
+            "phone" to c.phone.take(40),
+            "amount" to c.amount.coerceAtLeast(0.0),
+            "paidAmount" to c.paidAmount.coerceAtLeast(0.0),
+            "bankOrNote" to c.bankOrNote.take(400),
+            "dueDateMillis" to c.dueDateMillis.coerceAtLeast(0L),
+            "status" to validEnum(c.status, listOf(ChequeStatus.PENDING, ChequeStatus.CLEARED, ChequeStatus.BOUNCED), ChequeStatus.PENDING),
+            "txTimestamp" to c.timestamp.coerceAtLeast(0L),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun parseChequeInstallment(doc: DocumentSnapshot): ChequeInstallmentEntity? {
+            val id = doc.id.toLongOrNull() ?: return null
+            return ChequeInstallmentEntity(
+                id = id,
+                kind = validEnum(doc.getString("kind").orEmpty(), listOf(ChequeKind.CHEQUE, ChequeKind.INSTALLMENT), ChequeKind.CHEQUE),
+                partyName = doc.getString("partyName").orEmpty(),
+                phone = doc.getString("phone").orEmpty(),
+                amount = (doc.get("amount") as? Number)?.toDouble() ?: 0.0,
+                paidAmount = (doc.get("paidAmount") as? Number)?.toDouble() ?: 0.0,
+                bankOrNote = doc.getString("bankOrNote").orEmpty(),
+                dueDateMillis = (doc.get("dueDateMillis") as? Number)?.toLong() ?: System.currentTimeMillis(),
+                status = validEnum(doc.getString("status").orEmpty(), listOf(ChequeStatus.PENDING, ChequeStatus.CLEARED, ChequeStatus.BOUNCED), ChequeStatus.PENDING),
+                timestamp = (doc.get("txTimestamp") as? Number)?.toLong() ?: System.currentTimeMillis()
+            )
+        }
+
+        fun trashItemCreateMap(t: TrashItemEntity): Map<String, Any> = mapOf(
+            "entityType" to validEnum(
+                t.entityType,
+                listOf(
+                    TrashEntityType.CUSTOMER,
+                    TrashEntityType.PRODUCT,
+                    TrashEntityType.ORDER,
+                    TrashEntityType.NOTE,
+                    TrashEntityType.STAFF
+                ),
+                TrashEntityType.NOTE
+            ),
+            "displayTitle" to t.displayTitle.ifBlank { "আইটেম" }.take(200),
+            "subtitle" to t.subtitle.take(300),
+            "payloadJson" to t.payloadJson.take(25000),
+            "deletedAtMillis" to t.deletedAtMillis.coerceAtLeast(0L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun parseTrashItem(doc: DocumentSnapshot): TrashItemEntity? {
+            val id = doc.id.toLongOrNull() ?: return null
+            return TrashItemEntity(
+                id = id,
+                entityType = validEnum(
+                    doc.getString("entityType").orEmpty(),
+                    listOf(
+                        TrashEntityType.CUSTOMER,
+                        TrashEntityType.PRODUCT,
+                        TrashEntityType.ORDER,
+                        TrashEntityType.NOTE,
+                        TrashEntityType.STAFF
+                    ),
+                    TrashEntityType.NOTE
+                ),
+                displayTitle = doc.getString("displayTitle").orEmpty(),
+                subtitle = doc.getString("subtitle").orEmpty(),
+                payloadJson = doc.getString("payloadJson").orEmpty(),
+                deletedAtMillis = (doc.get("deletedAtMillis") as? Number)?.toLong() ?: System.currentTimeMillis()
+            )
+        }
+
+        fun productBundleCreateMap(b: ProductBundleEntity): Map<String, Any> = mapOf(
+            "name" to b.name.ifBlank { "বান্ডেল" }.take(150),
+            "sellingPrice" to b.sellingPrice.coerceAtLeast(0.0),
+            "itemsJson" to b.itemsJson.take(20000),
+            "description" to b.description.take(500),
+            "localCreatedAt" to b.createdAt.coerceAtLeast(0L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun productBundleUpdateMap(b: ProductBundleEntity): Map<String, Any> = mapOf(
+            "name" to b.name.ifBlank { "বান্ডেল" }.take(150),
+            "sellingPrice" to b.sellingPrice.coerceAtLeast(0.0),
+            "itemsJson" to b.itemsJson.take(20000),
+            "description" to b.description.take(500),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun parseProductBundle(doc: DocumentSnapshot): ProductBundleEntity? {
+            val id = doc.id.toLongOrNull() ?: return null
+            return ProductBundleEntity(
+                id = id,
+                name = doc.getString("name").orEmpty(),
+                sellingPrice = (doc.get("sellingPrice") as? Number)?.toDouble() ?: 0.0,
+                itemsJson = doc.getString("itemsJson").orEmpty(),
+                description = doc.getString("description").orEmpty(),
+                createdAt = (doc.get("localCreatedAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+            )
+        }
+
+        fun messageTemplateCreateMap(m: MessageTemplateEntity): Map<String, Any> = mapOf(
+            "title" to m.title.ifBlank { "টেমপ্লেট" }.take(150),
+            "category" to m.category.ifBlank { "সাধারণ" }.take(80),
+            "body" to m.body.take(2000),
+            "localUpdatedAt" to m.updatedAt.coerceAtLeast(0L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun messageTemplateUpdateMap(m: MessageTemplateEntity): Map<String, Any> = mapOf(
+            "title" to m.title.ifBlank { "টেমপ্লেট" }.take(150),
+            "category" to m.category.ifBlank { "সাধারণ" }.take(80),
+            "body" to m.body.take(2000),
+            "localUpdatedAt" to m.updatedAt.coerceAtLeast(0L),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        fun parseMessageTemplate(doc: DocumentSnapshot): MessageTemplateEntity? {
+            val id = doc.id.toLongOrNull() ?: return null
+            return MessageTemplateEntity(
+                id = id,
+                title = doc.getString("title").orEmpty(),
+                category = doc.getString("category") ?: "সাধারণ",
+                body = doc.getString("body").orEmpty(),
+                updatedAt = (doc.get("localUpdatedAt") as? Number)?.toLong() ?: System.currentTimeMillis()
             )
         }
     }

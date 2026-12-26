@@ -21,35 +21,24 @@ import com.example.data.local.SaleEntity
 
 object PrintHelper {
 
-    fun buildTagadaMessage(
-        shopName: String,
+    fun buildCustomerAccountMessage(
         customerName: String,
-        dueAmount: Double,
-        lastPaymentDateMillis: Long? = null,
-        lastPaymentAmount: Double = 0.0
+        previousBalance: Double,
+        paidAmount: Double,
+        currentBalance: Double
     ): String {
-        val formattedDue = BengaliFormat.formatTaka(dueAmount)
-        val sb = StringBuilder()
-        sb.appendLine("আসসালামু আলাইকুম $customerName,")
-        if (lastPaymentDateMillis != null && lastPaymentAmount > 0.005) {
-            val lastDateStr = BengaliFormat.formatDate(lastPaymentDateMillis)
-            val lastAmtStr = BengaliFormat.formatTaka(lastPaymentAmount)
-            sb.appendLine("সর্বশেষ $lastDateStr তারিখে আপনি $lastAmtStr পরিশোধ করেছেন।")
-            if (dueAmount > 0.005) {
-                sb.appendLine("এরপর $shopName-এ আপনার মোট বকেয়া রয়েছে $formattedDue।")
-                sb.append("অনুগ্রহ করে সুবিধামতো সময়ে বকেয়া পরিশোধ করার জন্য অনুরোধ করা হলো। ধন্যবাদ।")
-            } else {
-                sb.append("এরপর $shopName-এ আপনার কোনো বকেয়া নেই। ধন্যবাদ।")
-            }
-        } else {
-            if (dueAmount > 0.005) {
-                sb.appendLine("$shopName-এ আপনার মোট বকেয়া রয়েছে $formattedDue।")
-                sb.append("অনুগ্রহ করে সুবিধামতো সময়ে বকেয়া পরিশোধ করার জন্য অনুরোধ করা হলো। ধন্যবাদ।")
-            } else {
-                sb.append("$shopName-এ আপনার কোনো বকেয়া নেই। ধন্যবাদ।")
-            }
+        val prevStr = BengaliFormat.formatNumber(previousBalance.coerceAtLeast(0.0))
+        val paidStr = BengaliFormat.formatNumber(paidAmount.coerceAtLeast(0.0))
+        val currStr = BengaliFormat.formatNumber(currentBalance.coerceAtLeast(0.0))
+        return buildString {
+            appendLine("আসসালামু আলাইকুম ${customerName.trim()},")
+            appendLine("আপনার পেমেন্টের জন্য আন্তরিক ধন্যবাদ।")
+            appendLine("পূর্ববর্তী বকেয়া: $prevStr টাকা")
+            appendLine("পরিশোধিত অর্থ: $paidStr টাকা")
+            appendLine("বর্তমান বকেয়া: $currStr টাকা")
+            appendLine("আমাদের সাথে থাকার জন্য ধন্যবাদ।")
+            append("ড্রাগন এন্টারপ্রাইজ — Tiger Pillow")
         }
-        return sb.toString().trim()
     }
 
     fun buildLedgerEntryMessage(

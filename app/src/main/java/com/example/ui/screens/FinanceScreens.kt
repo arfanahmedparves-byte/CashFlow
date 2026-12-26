@@ -1495,7 +1495,7 @@ fun PrinterPreviewScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Image(
-                                painter = painterResource(id = R.drawable.img_dragon_logo),
+                                painter = painterResource(id = R.drawable.app_icon_fg),
                                 contentDescription = "লোগো",
                                 modifier = Modifier.size(48.dp).clip(CircleShape),
                                 contentScale = ContentScale.Crop

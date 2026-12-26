@@ -340,9 +340,62 @@ fun DateTimePickerRow(
     }
 }
 
+fun openCustomerMap(
+    context: android.content.Context,
+    locationUrl: String,
+    address: String = "",
+    marketArea: String = "",
+    onError: (String) -> Unit
+) {
+    val raw = locationUrl.trim()
+    val targetUri = when {
+        raw.isNotEmpty() && (
+            raw.startsWith("http://", ignoreCase = true) ||
+                raw.startsWith("https://", ignoreCase = true) ||
+                raw.startsWith("geo:", ignoreCase = true)
+            ) -> Uri.parse(raw)
+        raw.isNotEmpty() && (
+            raw.startsWith("maps.app.goo.gl", ignoreCase = true) ||
+                raw.startsWith("goo.gl/", ignoreCase = true) ||
+                raw.startsWith("maps.google.", ignoreCase = true) ||
+                raw.startsWith("www.google.", ignoreCase = true) ||
+                raw.startsWith("google.com/maps", ignoreCase = true)
+            ) -> Uri.parse("https://$raw")
+        raw.isNotEmpty() -> Uri.parse("geo:0,0?q=${Uri.encode(raw)}")
+        else -> {
+            val fallbackQuery = listOf(address.trim(), marketArea.trim())
+                .filter { it.isNotBlank() }
+                .joinToString(", ")
+            if (fallbackQuery.isBlank()) {
+                onError("ম্যাপ লিংক বা ঠিকানা দেওয়া নেই")
+                return
+            }
+            Uri.parse("geo:0,0?q=${Uri.encode(fallbackQuery)}")
+        }
+    }
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
+    } catch (_: Exception) {
+        try {
+            val webQuery = if (raw.isNotEmpty()) raw else listOf(address.trim(), marketArea.trim())
+                .filter { it.isNotBlank() }
+                .joinToString(", ")
+            val webUri = Uri.parse("https://www.google.com/maps/search/?api=1&query=${Uri.encode(webQuery)}")
+            context.startActivity(Intent(Intent.ACTION_VIEW, webUri))
+        } catch (_: Exception) {
+            onError("ম্যাপ অ্যাপ খোলা যায়নি")
+        }
+    }
+}
+
 @Composable
 fun AddCustomerModal(
     existingCustomer: CustomerEntity? = null,
+    marketAreaOptions: List<String> = emptyList(),
+    showMarketAreaField: Boolean = false,
+    onSaveMarketArea: ((String) -> Unit)? = null,
+    showLocationUrlField: Boolean = false,
+    onSaveLocationUrl: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (name: String, phone: String, address: String, openingBalance: Double) -> Unit
 ) {
@@ -351,6 +404,9 @@ fun AddCustomerModal(
     var name by remember { mutableStateOf(existingCustomer?.name ?: "") }
     var phone by remember { mutableStateOf(existingCustomer?.phone ?: "") }
     var address by remember { mutableStateOf(existingCustomer?.address ?: "") }
+    var marketArea by remember { mutableStateOf(existingCustomer?.marketArea ?: "") }
+    var locationUrl by remember { mutableStateOf(existingCustomer?.locationUrl ?: "") }
+    var mapError by remember { mutableStateOf<String?>(null) }
     var openingStr by remember { mutableStateOf("") }
     var showFallbackDirectory by remember { mutableStateOf(false) }
     var contactNote by remember { mutableStateOf<String?>(null) }
@@ -380,7 +436,10 @@ fun AddCustomerModal(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 if (existingCustomer == null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -445,6 +504,92 @@ fun AddCustomerModal(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (showLocationUrlField || onSaveLocationUrl != null) {
+                    OutlinedTextField(
+                        value = locationUrl,
+                        onValueChange = {
+                            locationUrl = it
+                            mapError = null
+                        },
+                        label = { Text("গুগল ম্যাপ লোকেশন লিংক (ঐচ্ছিক)") },
+                        placeholder = { Text("https://maps.app.goo.gl/...") },
+                        singleLine = true,
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.Map,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        trailingIcon = {
+                            if (locationUrl.isNotBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            openCustomerMap(
+                                                context = context,
+                                                locationUrl = locationUrl,
+                                                address = address,
+                                                marketArea = marketArea,
+                                                onError = { mapError = it }
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("customer_map_preview_btn")
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.OpenInNew,
+                                            contentDescription = "ম্যাপে দেখুন",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            locationUrl = ""
+                                            mapError = null
+                                        }
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Clear,
+                                            contentDescription = "লিংক মুছুন",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        supportingText = mapError?.let { msg -> { Text(msg, color = ext.danger) } }
+                            ?: { Text("Google Maps থেকে Share লিংক পেস্ট করুন", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.fillMaxWidth().testTag("customer_location_url_input")
+                    )
+                }
+                if (showMarketAreaField || marketAreaOptions.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = marketArea,
+                        onValueChange = { marketArea = it },
+                        label = { Text("বাজার / এলাকা (ঐচ্ছিক)") },
+                        placeholder = { Text("যেমন: সাভার বাজার") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("customer_market_area_input")
+                    )
+                    if (marketAreaOptions.isNotEmpty()) {
+                        androidx.compose.foundation.lazy.LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(marketAreaOptions.distinct()) { area ->
+                                FilterChip(
+                                    selected = marketArea.equals(area, ignoreCase = true),
+                                    onClick = {
+                                        marketArea = if (marketArea.equals(area, ignoreCase = true)) "" else area
+                                    },
+                                    label = { Text(area, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                )
+                            }
+                        }
+                    }
+                }
                 if (existingCustomer == null) {
                     OutlinedTextField(
                         value = openingStr,
@@ -461,6 +606,8 @@ fun AddCustomerModal(
             Button(
                 onClick = {
                     if (name.isNotBlank() && phone.isNotBlank()) {
+                        onSaveMarketArea?.invoke(marketArea.trim())
+                        onSaveLocationUrl?.invoke(locationUrl.trim())
                         onSave(name, phone, address, BengaliFormat.parseAmount(openingStr))
                     }
                 },
@@ -791,6 +938,9 @@ fun DragonDrawerContent(
     onSetLanguage: (String) -> Unit,
     onUpdateShopProfile: (String, String, String) -> Unit,
     onSyncNow: () -> Unit,
+    pendingSyncCount: Int = 0,
+    isOnline: Boolean = true,
+    onRestoreFromCloud: () -> Unit = {},
     onNavigate: (String) -> Unit,
     onSignOut: () -> Unit,
     onCloseDrawer: () -> Unit
@@ -800,6 +950,7 @@ fun DragonDrawerContent(
     val s = LocalAppStrings.current
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showShopEditor by remember { mutableStateOf(false) }
+    var showRestoreConfirm by remember { mutableStateOf(false) }
 
     ModalDrawerSheet(
         drawerContainerColor = MaterialTheme.colorScheme.surface
@@ -831,7 +982,7 @@ fun DragonDrawerContent(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Image(
-                        painter = painterResource(id = R.drawable.app_icon_logo),
+                        painter = painterResource(id = R.drawable.app_icon_fg),
                         contentDescription = "CashFlow Logo",
                         modifier = Modifier
                             .size(56.dp)
@@ -978,12 +1129,86 @@ fun DragonDrawerContent(
             )
 
             NavigationDrawerItem(
+                label = { Text("স্মার্ট বিজনেস টুলস") },
+                selected = false,
+                onClick = {
+                    onCloseDrawer()
+                    onNavigate("smart_hub")
+                },
+                icon = { Icon(Icons.Outlined.AutoAwesome, contentDescription = null) },
+                modifier = Modifier
+                    .padding(NavigationDrawerItemDefaults.ItemPadding)
+                    .testTag("smart_hub_drawer_item")
+            )
+
+            NavigationDrawerItem(
                 label = { Text(s.shopProfileEdit) },
                 selected = false,
                 onClick = { showShopEditor = true },
                 icon = { Icon(Icons.Outlined.Storefront, contentDescription = null) },
                 modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
             )
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = when {
+                    !isOnline -> ext.danger.copy(alpha = 0.08f)
+                    pendingSyncCount > 0 -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                    else -> ext.success.copy(alpha = 0.09f)
+                },
+                border = BorderStroke(
+                    1.dp,
+                    when {
+                        !isOnline -> ext.danger.copy(alpha = 0.35f)
+                        pendingSyncCount > 0 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+                        else -> ext.success.copy(alpha = 0.3f)
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .testTag("drawer_backup_status_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val statusTint = when {
+                        !isOnline -> ext.danger
+                        pendingSyncCount > 0 -> MaterialTheme.colorScheme.primary
+                        else -> ext.success
+                    }
+                    Icon(
+                        imageVector = when {
+                            !isOnline -> Icons.Filled.CloudOff
+                            pendingSyncCount > 0 -> Icons.Filled.CloudUpload
+                            else -> Icons.Filled.CloudDone
+                        },
+                        contentDescription = s.backupStatusTitle,
+                        tint = statusTint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                !isOnline -> s.backupNotDone
+                                pendingSyncCount > 0 -> "${BengaliFormat.toBengaliDigits(pendingSyncCount)}${s.backupPendingSuffix}"
+                                else -> s.backupAllSynced
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = statusTint
+                        )
+                        Text(
+                            text = s.backupModeSubtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.mutedText,
+                            maxLines = 2
+                        )
+                    }
+                }
+            }
 
             NavigationDrawerItem(
                 label = { Text(s.quickCloudSync) },
@@ -992,8 +1217,20 @@ fun DragonDrawerContent(
                     onSyncNow()
                     onCloseDrawer()
                 },
-                icon = { Icon(Icons.Outlined.Sync, contentDescription = null) },
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                icon = { Icon(Icons.Outlined.CloudUpload, contentDescription = null) },
+                modifier = Modifier
+                    .padding(NavigationDrawerItemDefaults.ItemPadding)
+                    .testTag("drawer_backup_now_btn")
+            )
+
+            NavigationDrawerItem(
+                label = { Text(s.restoreFromCloudLabel) },
+                selected = false,
+                onClick = { showRestoreConfirm = true },
+                icon = { Icon(Icons.Outlined.CloudDownload, contentDescription = null) },
+                modifier = Modifier
+                    .padding(NavigationDrawerItemDefaults.ItemPadding)
+                    .testTag("drawer_restore_cloud_btn")
             )
 
             NavigationDrawerItem(
@@ -1192,7 +1429,10 @@ fun DragonDrawerContent(
             onDismissRequest = { showSignOutConfirm = false },
             title = { Text("সাইন আউট করবেন?") },
             text = {
-                Text("আপনার সকল হিসাব ${userEmail.ifBlank { "Google একাউন্টে" }} ক্লাউডে নিরাপদে সংরক্ষিত থাকবে। পরে যেকোনো ফোনে এই একাউন্ট দিয়ে লগইন করলেই সব তথ্য ফিরে পাবেন।")
+                val pendingWarning = if (pendingSyncCount > 0) {
+                    "\n\nসতর্কতা: আপনার ${BengaliFormat.toBengaliDigits(pendingSyncCount)}টি অফলাইন তথ্য এখনো ক্লাউডে ব্যাকআপ হয় নি! এখন সাইন আউট করলে সেগুলো মুছে যেতে পারে। আগে নেট অন করে ব্যাকআপ সম্পন্ন করুন।"
+                } else ""
+                Text("আপনার সকল হিসাব ${userEmail.ifBlank { "Google একাউন্টে" }} ক্লাউডে নিরাপদে সংরক্ষিত থাকবে। পরে যেকোনো ফোনে এই একাউন্ট দিয়ে লগইন করলেই সব তথ্য ফিরে পাবেন।$pendingWarning")
             },
             confirmButton = {
                 Button(
@@ -1200,11 +1440,41 @@ fun DragonDrawerContent(
                         showSignOutConfirm = false
                         onCloseDrawer()
                         onSignOut()
-                    }
+                    },
+                    colors = if (pendingSyncCount > 0) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    else ButtonDefaults.buttonColors()
                 ) { Text("সাইন আউট") }
             },
             dismissButton = {
-                TextButton(onClick = { showSignOutConfirm = false }) { Text("বাতিল") }
+                TextButton(onClick = { showSignOutConfirm = false }) { Text(s.cancelBtn) }
+            }
+        )
+    }
+
+    if (showRestoreConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRestoreConfirm = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.CloudDownload,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text(s.restoreConfirmTitle) },
+            text = { Text(s.restoreConfirmMessage) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRestoreConfirm = false
+                        onCloseDrawer()
+                        onRestoreFromCloud()
+                    },
+                    modifier = Modifier.testTag("confirm_restore_cloud_btn")
+                ) { Text(s.restoreConfirmBtn) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreConfirm = false }) { Text(s.cancelBtn) }
             }
         )
     }

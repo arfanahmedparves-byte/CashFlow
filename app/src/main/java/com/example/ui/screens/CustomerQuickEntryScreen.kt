@@ -279,15 +279,19 @@ fun CustomerQuickEntryScreen(
     }
 
     if (showEditCustomerModal && customer != null) {
+        var editedLocationUrl by remember(customer) { mutableStateOf(customer.locationUrl) }
         AddCustomerModal(
             existingCustomer = customer,
+            showLocationUrlField = true,
+            onSaveLocationUrl = { editedLocationUrl = it },
             onDismiss = { showEditCustomerModal = false },
             onSave = { name, phone, address, _ ->
                 onUpdateCustomer(
                     customer.copy(
                         name = name.trim(),
                         phone = phone.trim(),
-                        address = address.trim()
+                        address = address.trim(),
+                        locationUrl = editedLocationUrl.trim()
                     )
                 )
                 showEditCustomerModal = false

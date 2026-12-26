@@ -75,7 +75,10 @@ data class CustomerEntity(
     val openingBalance: Double = 0.0,
     val currentBalance: Double = 0.0,
     val promisedPayDateMillis: Long? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val creditLimit: Double = 0.0,
+    val marketArea: String = "",
+    val locationUrl: String = ""
 )
 
 @Entity(tableName = "ledger_entries")
@@ -130,7 +133,9 @@ data class ProductEntity(
     val details: String = "",
     val photoPath: String = "",
     val photoData: String = "",
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val wholesalePrice: Double = 0.0,
+    val barcode: String = ""
 )
 
 @Entity(tableName = "catalog_tags")
@@ -264,4 +269,20 @@ data class AppNotificationEntity(
     val type: String = "INFO", // DUE, STOCK, ORDER, INFO
     val isRead: Boolean = false,
     val timestamp: Long = System.currentTimeMillis()
+)
+
+object SyncOpType {
+    const val UPSERT = "UPSERT"
+    const val DELETE = "DELETE"
+}
+
+@Entity(
+    tableName = "pending_sync_ops",
+    primaryKeys = ["collection", "docId"]
+)
+data class PendingSyncOpEntity(
+    val collection: String,
+    val docId: Long,
+    val operation: String, // SyncOpType.UPSERT or SyncOpType.DELETE
+    val updatedAt: Long = System.currentTimeMillis()
 )

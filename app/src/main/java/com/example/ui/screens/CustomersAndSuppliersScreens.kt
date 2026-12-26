@@ -43,15 +43,20 @@ import com.example.util.BengaliFormat
 import com.example.util.LocalAppStrings
 import com.example.util.PrintHelper
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CustomersScreen(
     customers: List<CustomerEntity>,
     ledgerEntries: List<LedgerEntryEntity>,
     settings: ShopSettings,
+    marketSchedules: List<com.example.data.local.MarketScheduleEntity> = emptyList(),
     onBack: () -> Unit,
     onAddCustomer: (String, String, String, Double) -> Unit,
+    onAddCustomerWithMarket: ((String, String, String, Double, String) -> Unit)? = null,
+    onAddCustomerFull: ((String, String, String, Double, String, String) -> Unit)? = null,
     onOpenQuickEntry: (Long) -> Unit,
     onOpenLedger: (Long) -> Unit,
+    onCustomerCalled: (Long) -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     val ext = LocalDragonColors.current
@@ -59,9 +64,23 @@ fun CustomersScreen(
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
     var filterMode by remember { mutableStateOf("ALL") } // ALL, DUE, PAID
+    var marketFilter by remember { mutableStateOf("ALL") } // ALL, TODAY_HAAT, TODAY_OPEN, or exact area name
     var sortByDue by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var pendingMarketArea by remember { mutableStateOf("") }
+    var pendingLocationUrl by remember { mutableStateOf("") }
+
+    val todayCode = remember { com.example.data.local.MarketWeekdays.todayCode() }
+    val scheduleByName = remember(marketSchedules) {
+        marketSchedules.associateBy { it.areaName.trim().lowercase() }
+    }
+    val allMarketNames = remember(marketSchedules, customers) {
+        (marketSchedules.map { it.areaName.trim() } + customers.map { it.marketArea.trim() })
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .sorted()
+    }
 
     val latestLedgerByCustomer = remember(ledgerEntries) {
         ledgerEntries
@@ -70,19 +89,28 @@ fun CustomersScreen(
             .mapValues { (_, list) -> list.firstOrNull() }
     }
 
-    val filtered = remember(customers, query, filterMode, sortByDue) {
+    val filtered = remember(customers, query, filterMode, marketFilter, sortByDue, scheduleByName, todayCode) {
         val q = query.trim()
         val base = customers.filter { c ->
             val matchesQuery = q.isEmpty() ||
                 c.name.contains(q, true) ||
                 c.phone.contains(q, true) ||
+                c.marketArea.contains(q, true) ||
                 BengaliFormat.toBengaliDigits(c.phone).contains(q)
             val matchesFilter = when (filterMode) {
                 "DUE" -> c.currentBalance > 0.005
                 "PAID" -> c.currentBalance <= 0.005
                 else -> true
             }
-            matchesQuery && matchesFilter
+            val areaKey = c.marketArea.trim().lowercase()
+            val sched = scheduleByName[areaKey]
+            val matchesMarket = when (marketFilter) {
+                "ALL" -> true
+                "TODAY_HAAT" -> sched != null && todayCode in com.example.data.local.MarketWeekdays.parseCodes(sched.haatDays)
+                "TODAY_OPEN" -> c.marketArea.isNotBlank() && (sched == null || todayCode !in com.example.data.local.MarketWeekdays.parseCodes(sched.offDays))
+                else -> areaKey == marketFilter.trim().lowercase()
+            }
+            matchesQuery && matchesFilter && matchesMarket
         }
         if (sortByDue) base.sortedByDescending { it.currentBalance } else base
     }
@@ -227,6 +255,49 @@ fun CustomersScreen(
                     }
                 }
             }
+            if (allMarketNames.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item {
+                        FilterChip(
+                            selected = marketFilter == "ALL",
+                            onClick = { marketFilter = "ALL" },
+                            label = { Text("সব বাজার", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = marketFilter == "TODAY_HAAT",
+                            onClick = { marketFilter = if (marketFilter == "TODAY_HAAT") "ALL" else "TODAY_HAAT" },
+                            label = { Text("আজ হাট", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = marketFilter == "TODAY_OPEN",
+                            onClick = { marketFilter = if (marketFilter == "TODAY_OPEN") "ALL" else "TODAY_OPEN" },
+                            label = { Text("আজ খোলা", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        )
+                    }
+                    items(allMarketNames) { area ->
+                        FilterChip(
+                            selected = marketFilter.equals(area, ignoreCase = true),
+                            onClick = {
+                                marketFilter = if (marketFilter.equals(area, ignoreCase = true)) "ALL" else area
+                            },
+                            label = { Text(area, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        )
+                    }
+                }
+            }
             }
 
             SmoothReveal(index = 1, modifier = Modifier.weight(1f)) {
@@ -301,6 +372,51 @@ fun CustomersScreen(
 
                     HorizontalDivider(color = ext.cardBorder)
 
+                    if (filtered.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(ext.subtleSurface.copy(alpha = 0.45f))
+                                .padding(horizontal = 14.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.SwipeRight,
+                                    contentDescription = null,
+                                    tint = ext.success,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = if (s.isEn) "Swipe right: Call" else "ডানে সোয়াইপ: কল",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.mutedText
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = if (s.isEn) "Swipe left: Quick Entry" else "বামে সোয়াইপ: দ্রুত এন্ট্রি",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.mutedText
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.SwipeLeft,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = ext.cardBorder)
+                    }
+
                     if (filtered.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             EmptyStateView(
@@ -335,94 +451,222 @@ fun CustomersScreen(
                                     else -> ext.mutedText
                                 }
 
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(IntrinsicSize.Min)
-                                        .clickable { onOpenQuickEntry(c.id) }
-                                        .testTag("customer_row_${c.id}"),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(start = 12.dp, end = 10.dp, top = 11.dp, bottom = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surfaceVariant,
-                                            modifier = Modifier.size(40.dp)
+                                val swipeState = rememberSwipeToDismissBoxState(
+                                    confirmValueChange = { value ->
+                                        when (value) {
+                                            SwipeToDismissBoxValue.StartToEnd -> {
+                                                val cleanPhone = BengaliFormat.toEnglishDigits(c.phone)
+                                                    .filter { it.isDigit() || it == '+' }
+                                                if (cleanPhone.isBlank()) {
+                                                    onShowMessage("ফোন নম্বর দেওয়া নেই")
+                                                } else {
+                                                    try {
+                                                        onCustomerCalled(c.id)
+                                                        context.startActivity(
+                                                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleanPhone"))
+                                                        )
+                                                    } catch (_: Exception) {
+                                                        onShowMessage("ডায়ালার খোলা যায়নি")
+                                                    }
+                                                }
+                                                false
+                                            }
+                                            SwipeToDismissBoxValue.EndToStart -> {
+                                                onOpenQuickEntry(c.id)
+                                                false
+                                            }
+                                            SwipeToDismissBoxValue.Settled -> false
+                                        }
+                                    }
+                                )
+
+                                SwipeToDismissBox(
+                                    state = swipeState,
+                                    backgroundContent = {
+                                        val dir = swipeState.dismissDirection
+                                        val bgColor = when (dir) {
+                                            SwipeToDismissBoxValue.StartToEnd -> ext.success
+                                            SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.primary
+                                            SwipeToDismissBoxValue.Settled -> Color.Transparent
+                                        }
+                                        val align = when (dir) {
+                                            SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                                            else -> Alignment.CenterEnd
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(bgColor)
+                                                .padding(horizontal = 20.dp),
+                                            contentAlignment = align
                                         ) {
-                                            Box(contentAlignment = Alignment.Center) {
+                                            if (dir == SwipeToDismissBoxValue.StartToEnd) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Call,
+                                                        contentDescription = "কল করুন",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                    Text(
+                                                        text = "কল করুন",
+                                                        color = Color.White,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            } else if (dir == SwipeToDismissBoxValue.EndToStart) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "দ্রুত এন্ট্রি",
+                                                        color = Color.White,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    Icon(
+                                                        imageVector = Icons.Filled.EditNote,
+                                                        contentDescription = "দ্রুত এন্ট্রি",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    },
+                                    content = {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(IntrinsicSize.Min)
+                                                .background(MaterialTheme.colorScheme.surface)
+                                                .clickable { onOpenQuickEntry(c.id) }
+                                                .testTag("customer_row_${c.id}"),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .padding(start = 12.dp, end = 10.dp, top = 11.dp, bottom = 11.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                                    modifier = Modifier.size(40.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.Person,
+                                                            contentDescription = null,
+                                                            tint = ext.mutedText,
+                                                            modifier = Modifier.size(22.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(Modifier.width(12.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = c.name,
+                                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                                fontSize = 15.5.sp,
+                                                                lineHeight = 20.sp
+                                                            ),
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false)
+                                                        )
+                                                        if (c.locationUrl.isNotBlank()) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.LocationOn,
+                                                                contentDescription = "ম্যাপ লিংক সংরক্ষিত",
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = BengaliFormat.toEnglishDigits(c.phone),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = ext.mutedText,
+                                                        maxLines = 1
+                                                    )
+                                                    if (c.marketArea.isNotBlank()) {
+                                                        val sched = scheduleByName[c.marketArea.trim().lowercase()]
+                                                        val isOffToday = sched != null && todayCode in com.example.data.local.MarketWeekdays.parseCodes(sched.offDays)
+                                                        val isHaatToday = sched != null && todayCode in com.example.data.local.MarketWeekdays.parseCodes(sched.haatDays)
+                                                        val tagText = when {
+                                                            isHaatToday -> "${c.marketArea} • আজ হাট"
+                                                            isOffToday -> "${c.marketArea} • আজ বন্ধ"
+                                                            else -> c.marketArea
+                                                        }
+                                                        val tagColor = when {
+                                                            isHaatToday -> Color(0xFF047857)
+                                                            isOffToday -> ext.danger
+                                                            else -> MaterialTheme.colorScheme.primary
+                                                        }
+                                                        Text(
+                                                            text = tagText,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = tagColor,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(Modifier.width(8.dp))
+                                                Column(horizontalAlignment = Alignment.End) {
+                                                    Text(
+                                                        text = balText,
+                                                        style = MaterialTheme.typography.titleMedium.copy(
+                                                            fontSize = 15.5.sp,
+                                                            lineHeight = 20.sp
+                                                        ),
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = balColor,
+                                                        textAlign = TextAlign.End
+                                                    )
+                                                    Text(
+                                                        text = lastTag,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = ext.mutedText,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+
+                                            VerticalDivider(color = ext.cardBorder, thickness = 1.dp)
+
+                                            // Right-side Report Icon Cell matching Screenshot 1
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(54.dp)
+                                                    .fillMaxHeight()
+                                                    .background(ext.subtleSurface.copy(alpha = 0.55f))
+                                                    .clickable { onOpenLedger(c.id) }
+                                                    .testTag("customer_report_btn_${c.id}"),
+                                                contentAlignment = Alignment.Center
+                                            ) {
                                                 Icon(
-                                                    imageVector = Icons.Outlined.Person,
-                                                    contentDescription = null,
-                                                    tint = ext.mutedText,
+                                                    imageVector = Icons.Outlined.ListAlt,
+                                                    contentDescription = "${c.name} এর লেনদেন বিবরণ",
+                                                    tint = MaterialTheme.colorScheme.primary,
                                                     modifier = Modifier.size(22.dp)
                                                 )
                                             }
                                         }
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = c.name,
-                                                style = MaterialTheme.typography.titleMedium.copy(
-                                                    fontSize = 15.5.sp,
-                                                    lineHeight = 20.sp
-                                                ),
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = BengaliFormat.toEnglishDigits(c.phone),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = ext.mutedText,
-                                                maxLines = 1
-                                            )
-                                        }
-                                        Spacer(Modifier.width(8.dp))
-                                        Column(horizontalAlignment = Alignment.End) {
-                                            Text(
-                                                text = balText,
-                                                style = MaterialTheme.typography.titleMedium.copy(
-                                                    fontSize = 15.5.sp,
-                                                    lineHeight = 20.sp
-                                                ),
-                                                fontWeight = FontWeight.Bold,
-                                                color = balColor,
-                                                textAlign = TextAlign.End
-                                            )
-                                            Text(
-                                                text = lastTag,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = ext.mutedText,
-                                                maxLines = 1
-                                            )
-                                        }
                                     }
-
-                                    VerticalDivider(color = ext.cardBorder, thickness = 1.dp)
-
-                                    // Right-side Report Icon Cell matching Screenshot 1
-                                    Box(
-                                        modifier = Modifier
-                                            .width(54.dp)
-                                            .fillMaxHeight()
-                                            .background(ext.subtleSurface.copy(alpha = 0.55f))
-                                            .clickable { onOpenLedger(c.id) }
-                                            .testTag("customer_report_btn_${c.id}"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.ListAlt,
-                                            contentDescription = "${c.name} এর লেনদেন বিবরণ",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                }
+                                )
                                 HorizontalDivider(color = ext.cardBorder)
                             }
                         }
@@ -435,9 +679,28 @@ fun CustomersScreen(
 
     if (showAddDialog) {
         AddCustomerModal(
-            onDismiss = { showAddDialog = false },
+            marketAreaOptions = allMarketNames,
+            showMarketAreaField = true,
+            onSaveMarketArea = { pendingMarketArea = it },
+            showLocationUrlField = true,
+            onSaveLocationUrl = { pendingLocationUrl = it },
+            onDismiss = {
+                pendingMarketArea = ""
+                pendingLocationUrl = ""
+                showAddDialog = false
+            },
             onSave = { name, phone, address, opening ->
-                onAddCustomer(name, phone, address, opening)
+                when {
+                    onAddCustomerFull != null -> {
+                        onAddCustomerFull(name, phone, address, opening, pendingMarketArea, pendingLocationUrl)
+                    }
+                    onAddCustomerWithMarket != null -> {
+                        onAddCustomerWithMarket(name, phone, address, opening, pendingMarketArea)
+                    }
+                    else -> onAddCustomer(name, phone, address, opening)
+                }
+                pendingMarketArea = ""
+                pendingLocationUrl = ""
                 showAddDialog = false
             }
         )
