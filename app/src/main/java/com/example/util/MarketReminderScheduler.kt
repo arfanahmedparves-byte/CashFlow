@@ -54,44 +54,27 @@ object MarketReminderScheduler {
     }
 
     /**
-     * Policy-compliant daily inexact alarm (no SCHEDULE_EXACT_ALARM permission needed).
+     * Battery-saver mode: never schedules background AlarmManager wakeups.
+     * Cancels any legacy alarm left from older app versions; reminders are posted
+     * only when the user opens or resumes the app.
      */
     fun scheduleDailyAlarm(context: Context) {
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val intent = Intent(context, MarketReminderReceiver::class.java)
-        val pi = PendingIntent.getBroadcast(
-            context,
-            ALARM_REQUEST_CODE,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 8)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= System.currentTimeMillis()) {
-                add(Calendar.DAY_OF_YEAR, 1)
-            }
-        }
-        alarmManager.setInexactRepeating(
-            AlarmManager.RTC_WAKEUP,
-            cal.timeInMillis,
-            AlarmManager.INTERVAL_DAY,
-            pi
-        )
+        cancelDailyAlarm(context)
     }
 
     fun cancelDailyAlarm(context: Context) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val intent = Intent(context, MarketReminderReceiver::class.java)
+        val intent = Intent().apply {
+            setClassName(context.packageName, "${context.packageName}.util.MarketReminderReceiver")
+        }
         val pi = PendingIntent.getBroadcast(
             context,
             ALARM_REQUEST_CODE,
             intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        ) ?: return
         alarmManager.cancel(pi)
+        pi.cancel()
     }
 
     suspend fun maybePostDailyReminder(context: Context, force: Boolean = false): Boolean {
@@ -117,18 +100,5 @@ object MarketReminderScheduler {
             prefs.setLastMarketReminderDate(todayKey)
         }
         return posted
-    }
-}
-
-class MarketReminderReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent?) {
-        val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                MarketReminderScheduler.maybePostDailyReminder(context.applicationContext, force = false)
-            } finally {
-                pendingResult.finish()
-            }
-        }
     }
 }

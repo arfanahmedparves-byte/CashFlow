@@ -425,7 +425,7 @@ fun RemindersScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("অটো রিমাইন্ডার নোটিফিকেশন", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Text("প্রতিদিন সকালের হাট/বন্ধ, বাকি তারিখ, চেক ও লো স্টক অ্যালার্ট আসবে", style = MaterialTheme.typography.bodySmall, color = ext.mutedText)
+                                Text("অ্যাপ ওপেন করলেই আজকের হাট/বন্ধ, বাকি তারিখ, চেক ও লো স্টক অ্যালার্ট দেখাবে (ব্যাকগ্রাউন্ড অ্যালার্ম বন্ধ — চার্জ সেভ করে)", style = MaterialTheme.typography.bodySmall, color = ext.mutedText)
                             }
                             Switch(
                                 checked = settings.reminderNotificationsEnabled,

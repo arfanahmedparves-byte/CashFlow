@@ -238,11 +238,9 @@ private fun MainAppShell(
     }
 
     LaunchedEffect(settings.reminderNotificationsEnabled) {
+        MarketReminderScheduler.cancelDailyAlarm(context)
         if (settings.reminderNotificationsEnabled) {
-            MarketReminderScheduler.scheduleDailyAlarm(context)
             MarketReminderScheduler.maybePostDailyReminder(context, force = false)
-        } else {
-            MarketReminderScheduler.cancelDailyAlarm(context)
         }
     }
 

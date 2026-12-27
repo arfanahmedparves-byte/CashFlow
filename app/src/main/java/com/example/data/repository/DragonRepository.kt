@@ -180,10 +180,11 @@ class DragonRepository(
     }
 
     private fun triggerSyncFlush() {
+        if (!isForegroundDesired) return
         val uid = activeUid ?: return
         val writeScope = cloudWriteScope ?: return
         writeScope.launch {
-            if (activeUid == uid && refreshOnlineState()) {
+            if (isForegroundDesired && activeUid == uid && refreshOnlineState()) {
                 flushPendingSyncOps()
             }
         }
@@ -245,10 +246,11 @@ class DragonRepository(
     }
 
     private fun onNetworkBecameAvailable() {
+        if (!isForegroundDesired) return
         val uid = activeUid ?: return
         val writeScope = cloudWriteScope ?: return
         writeScope.launch {
-            if (activeUid == uid) {
+            if (isForegroundDesired && activeUid == uid) {
                 flushPendingSyncOps()
                 ensureAutoAttendanceAfterNoon()
             }
@@ -645,6 +647,7 @@ class DragonRepository(
 
     fun pauseCloudSync() {
         isForegroundDesired = false
+        unregisterNetworkCallbackLocked()
         listenersJob?.cancel()
         listenersJob = null
     }

@@ -134,6 +134,7 @@ class DragonViewModel(
 
     private var wasOfflineOrPendingBackup = false
     private var hideBackupSuccessJob: Job? = null
+    private var noonWatcherJob: Job? = null
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
@@ -233,7 +234,6 @@ class DragonViewModel(
                 _isSyncing.value = false
             }
         }
-        startNoonAutoAttendanceWatcher()
         startBackupBadgeObserver()
     }
 
@@ -281,7 +281,8 @@ class DragonViewModel(
     }
 
     private fun startNoonAutoAttendanceWatcher() {
-        viewModelScope.launch {
+        noonWatcherJob?.cancel()
+        noonWatcherJob = viewModelScope.launch {
             while (isActive) {
                 val now = Calendar.getInstance()
                 val target = Calendar.getInstance().apply {
@@ -301,6 +302,7 @@ class DragonViewModel(
     }
 
     fun onAppForeground() {
+        startNoonAutoAttendanceWatcher()
         viewModelScope.launch {
             repository.resumeCloudSync(user, viewModelScope)
             repository.ensureAutoAttendanceAfterNoon()
@@ -308,6 +310,10 @@ class DragonViewModel(
     }
 
     fun onAppBackground() {
+        noonWatcherJob?.cancel()
+        noonWatcherJob = null
+        hideBackupSuccessJob?.cancel()
+        hideBackupSuccessJob = null
         repository.pauseCloudSync()
         if (pendingCallCustomerId != null) {
             leftAppAfterCustomerCall = true
@@ -338,6 +344,8 @@ class DragonViewModel(
     }
 
     override fun onCleared() {
+        noonWatcherJob?.cancel()
+        hideBackupSuccessJob?.cancel()
         repository.stopCloudSync()
         super.onCleared()
     }

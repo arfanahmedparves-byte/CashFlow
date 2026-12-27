@@ -64,7 +64,6 @@ fun CustomersScreen(
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
     var filterMode by remember { mutableStateOf("ALL") } // ALL, DUE, PAID
-    var marketFilter by remember { mutableStateOf("ALL") } // ALL, TODAY_HAAT, TODAY_OPEN, or exact area name
     var sortByDue by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -89,7 +88,7 @@ fun CustomersScreen(
             .mapValues { (_, list) -> list.firstOrNull() }
     }
 
-    val filtered = remember(customers, query, filterMode, marketFilter, sortByDue, scheduleByName, todayCode) {
+    val filtered = remember(customers, query, filterMode, sortByDue) {
         val q = query.trim()
         val base = customers.filter { c ->
             val matchesQuery = q.isEmpty() ||
@@ -102,15 +101,7 @@ fun CustomersScreen(
                 "PAID" -> c.currentBalance <= 0.005
                 else -> true
             }
-            val areaKey = c.marketArea.trim().lowercase()
-            val sched = scheduleByName[areaKey]
-            val matchesMarket = when (marketFilter) {
-                "ALL" -> true
-                "TODAY_HAAT" -> sched != null && todayCode in com.example.data.local.MarketWeekdays.parseCodes(sched.haatDays)
-                "TODAY_OPEN" -> c.marketArea.isNotBlank() && (sched == null || todayCode !in com.example.data.local.MarketWeekdays.parseCodes(sched.offDays))
-                else -> areaKey == marketFilter.trim().lowercase()
-            }
-            matchesQuery && matchesFilter && matchesMarket
+            matchesQuery && matchesFilter
         }
         if (sortByDue) base.sortedByDescending { it.currentBalance } else base
     }
@@ -251,49 +242,6 @@ fun CustomersScreen(
                             contentDescription = "কাস্টমার রিপোর্ট পিডিএফ",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-            if (allMarketNames.isNotEmpty()) {
-                androidx.compose.foundation.lazy.LazyRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    item {
-                        FilterChip(
-                            selected = marketFilter == "ALL",
-                            onClick = { marketFilter = "ALL" },
-                            label = { Text("সব বাজার", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.minimumInteractiveComponentSize()
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = marketFilter == "TODAY_HAAT",
-                            onClick = { marketFilter = if (marketFilter == "TODAY_HAAT") "ALL" else "TODAY_HAAT" },
-                            label = { Text("আজ হাট", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.minimumInteractiveComponentSize()
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = marketFilter == "TODAY_OPEN",
-                            onClick = { marketFilter = if (marketFilter == "TODAY_OPEN") "ALL" else "TODAY_OPEN" },
-                            label = { Text("আজ খোলা", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.minimumInteractiveComponentSize()
-                        )
-                    }
-                    items(allMarketNames) { area ->
-                        FilterChip(
-                            selected = marketFilter.equals(area, ignoreCase = true),
-                            onClick = {
-                                marketFilter = if (marketFilter.equals(area, ignoreCase = true)) "ALL" else area
-                            },
-                            label = { Text(area, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.minimumInteractiveComponentSize()
                         )
                     }
                 }

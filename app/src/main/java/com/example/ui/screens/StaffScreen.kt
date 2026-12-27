@@ -65,21 +65,16 @@ fun StaffScreen(
 
     LaunchedEffect(Unit) {
         onEnsureAutoAttendance()
-        while (isActive) {
-            val now = Calendar.getInstance()
-            if (now.get(Calendar.HOUR_OF_DAY) < 12) {
-                val noon = Calendar.getInstance().apply {
-                    set(Calendar.HOUR_OF_DAY, 12)
-                    set(Calendar.MINUTE, 0)
-                    set(Calendar.SECOND, 2)
-                    set(Calendar.MILLISECOND, 0)
-                }
-                delay((noon.timeInMillis - now.timeInMillis).coerceAtLeast(1_000L))
-                onEnsureAutoAttendance()
-            } else {
-                delay(60_000L)
-                onEnsureAutoAttendance()
+        val now = Calendar.getInstance()
+        if (now.get(Calendar.HOUR_OF_DAY) < 12) {
+            val noon = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 12)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 2)
+                set(Calendar.MILLISECOND, 0)
             }
+            delay((noon.timeInMillis - now.timeInMillis).coerceAtLeast(1_000L))
+            onEnsureAutoAttendance()
         }
     }
 
