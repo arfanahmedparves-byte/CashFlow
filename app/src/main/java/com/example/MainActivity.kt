@@ -517,6 +517,7 @@ private fun MainAppShell(
                         CustomerQuickEntryScreen(
                             customer = customer,
                             settings = settings,
+                            existingCustomers = customers,
                             onBack = { navController.popBackStack() },
                             onOpenAllLedger = {
                                 navController.navigate(Routes.customerLedger(customerId))
@@ -561,6 +562,7 @@ private fun MainAppShell(
                             entries = entries,
                             settings = settings,
                             marketAreaOptions = marketAreaOptions,
+                            existingCustomers = customers,
                             onBack = { navController.popBackStack() },
                             onAddEntry = { type, saleAmt, depAmt, desc, method, photo, ts, onEntryCreated ->
                                 vm.addLedgerEntry(customerId, type, saleAmt, depAmt, desc, method, photo, ts, onEntryCreated)
@@ -689,6 +691,7 @@ private fun MainAppShell(
                             products.sortedByDescending { it.id in settings.pinnedProductIds }
                         }
                         val catalogTags by vm.catalogTags.collectAsStateWithLifecycle()
+                        val parkedBills by smartVm.parkedBills.collectAsStateWithLifecycle()
                         PosSaleScreen(
                             customers = customers,
                             products = sortedProducts,
@@ -696,6 +699,9 @@ private fun MainAppShell(
                             onBack = { navController.popBackStack() },
                             onAddCustomer = { name, phone, addr, opening, onDone ->
                                 vm.addCustomer(name, phone, addr, opening, onDone = onDone)
+                            },
+                            onAddCustomerWithLocation = { name, phone, addr, opening, locUrl, onDone ->
+                                vm.addCustomer(name, phone, addr, opening, locationUrl = locUrl, onDone = onDone)
                             },
                             onSaveProduct = { prod, onDone ->
                                 vm.saveProduct(prod, onDone)
@@ -708,7 +714,10 @@ private fun MainAppShell(
                             onOpenInvoicePrinter = { saleId ->
                                 navController.navigate(Routes.printer(saleId))
                             },
-                            onShowMessage = { vm.showToastMessage(it) }
+                            onShowMessage = { vm.showToastMessage(it) },
+                            parkedBills = parkedBills,
+                            onParkBill = { bill -> smartVm.parkBill(bill) },
+                            onDeleteParkedBill = { id -> smartVm.deleteParkedBill(id, showToast = false) }
                         )
                     }
 
@@ -916,23 +925,6 @@ private fun MainAppShell(
                             initialSaleId = saleId,
                             settings = settings,
                             onBack = { navController.popBackStack() },
-                            onShowMessage = { vm.showToastMessage(it) }
-                        )
-                    }
-
-                    composable(Routes.THEME_SETTINGS) {
-                        ThemeCustomizationScreen(
-                            settings = settings,
-                            onBack = { navController.popBackStack() },
-                            onToggleDarkMode = { vm.toggleDarkMode() },
-                            onUpdateColors = { p, s, a, b, toast ->
-                                vm.updateThemeColors(p, s, a, b, toast)
-                            },
-                            onUpdatePhotoConfig = { path, op, target, toast ->
-                                vm.updateThemePhotoConfig(path, op, target, toast)
-                            },
-                            onResetDefault = { vm.resetThemeToDefault() },
-                            onCompressThemePhoto = { uri -> vm.compressThemeImage(uri) },
                             onShowMessage = { vm.showToastMessage(it) }
                         )
                     }
@@ -1158,9 +1150,12 @@ private fun MainAppShell(
         )
     }
 
+    val allCustomersForPrompt by vm.customers.collectAsStateWithLifecycle()
+
     if (showNewPartyModal) {
         var newPartyLocationUrl by remember { mutableStateOf("") }
         AddCustomerModal(
+            existingCustomers = allCustomersForPrompt,
             showLocationUrlField = true,
             onSaveLocationUrl = { newPartyLocationUrl = it },
             onDismiss = { showNewPartyModal = false },
@@ -1172,7 +1167,6 @@ private fun MainAppShell(
     }
 
     val postCallCustomerId by vm.pendingPostCallCustomerId.collectAsStateWithLifecycle()
-    val allCustomersForPrompt by vm.customers.collectAsStateWithLifecycle()
     val postCallCustomer = remember(postCallCustomerId, allCustomersForPrompt) {
         postCallCustomerId?.let { id -> allCustomersForPrompt.firstOrNull { it.id == id } }
     }

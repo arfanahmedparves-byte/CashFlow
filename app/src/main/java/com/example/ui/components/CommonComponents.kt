@@ -58,6 +58,7 @@ import com.example.data.local.AppNotificationEntity
 import com.example.data.local.CustomerEntity
 import com.example.data.local.ShopSettings
 import com.example.ui.theme.LocalDragonColors
+import com.example.util.LocationCodeHelper
 import com.example.util.BengaliFormat
 import com.example.util.ContactHelper
 import com.example.util.ImageUtils
@@ -347,50 +348,19 @@ fun openCustomerMap(
     marketArea: String = "",
     onError: (String) -> Unit
 ) {
-    val raw = locationUrl.trim()
-    val targetUri = when {
-        raw.isNotEmpty() && (
-            raw.startsWith("http://", ignoreCase = true) ||
-                raw.startsWith("https://", ignoreCase = true) ||
-                raw.startsWith("geo:", ignoreCase = true)
-            ) -> Uri.parse(raw)
-        raw.isNotEmpty() && (
-            raw.startsWith("maps.app.goo.gl", ignoreCase = true) ||
-                raw.startsWith("goo.gl/", ignoreCase = true) ||
-                raw.startsWith("maps.google.", ignoreCase = true) ||
-                raw.startsWith("www.google.", ignoreCase = true) ||
-                raw.startsWith("google.com/maps", ignoreCase = true)
-            ) -> Uri.parse("https://$raw")
-        raw.isNotEmpty() -> Uri.parse("geo:0,0?q=${Uri.encode(raw)}")
-        else -> {
-            val fallbackQuery = listOf(address.trim(), marketArea.trim())
-                .filter { it.isNotBlank() }
-                .joinToString(", ")
-            if (fallbackQuery.isBlank()) {
-                onError("ম্যাপ লিংক বা ঠিকানা দেওয়া নেই")
-                return
-            }
-            Uri.parse("geo:0,0?q=${Uri.encode(fallbackQuery)}")
-        }
-    }
-    try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
-    } catch (_: Exception) {
-        try {
-            val webQuery = if (raw.isNotEmpty()) raw else listOf(address.trim(), marketArea.trim())
-                .filter { it.isNotBlank() }
-                .joinToString(", ")
-            val webUri = Uri.parse("https://www.google.com/maps/search/?api=1&query=${Uri.encode(webQuery)}")
-            context.startActivity(Intent(Intent.ACTION_VIEW, webUri))
-        } catch (_: Exception) {
-            onError("ম্যাপ অ্যাপ খোলা যায়নি")
-        }
-    }
+    LocationCodeHelper.openDirections(
+        context = context,
+        locationUrl = locationUrl,
+        address = address,
+        marketArea = marketArea,
+        onError = onError
+    )
 }
 
 @Composable
 fun AddCustomerModal(
     existingCustomer: CustomerEntity? = null,
+    existingCustomers: List<CustomerEntity> = emptyList(),
     marketAreaOptions: List<String> = emptyList(),
     showMarketAreaField: Boolean = false,
     onSaveMarketArea: ((String) -> Unit)? = null,
@@ -407,9 +377,61 @@ fun AddCustomerModal(
     var marketArea by remember { mutableStateOf(existingCustomer?.marketArea ?: "") }
     var locationUrl by remember { mutableStateOf(existingCustomer?.locationUrl ?: "") }
     var mapError by remember { mutableStateOf<String?>(null) }
+    var isFetchingGps by remember { mutableStateOf(false) }
+    var gpsSuccessNote by remember { mutableStateOf<String?>(null) }
     var openingStr by remember { mutableStateOf("") }
     var showFallbackDirectory by remember { mutableStateOf(false) }
+    var showDuplicateConfirm by remember { mutableStateOf(false) }
     var contactNote by remember { mutableStateOf<String?>(null) }
+
+    val startGpsCapture: () -> Unit = {
+        isFetchingGps = true
+        mapError = null
+        gpsSuccessNote = null
+        LocationCodeHelper.fetchCurrentLocation(
+            context = context,
+            onResult = { captured ->
+                isFetchingGps = false
+                locationUrl = captured.mapsUrl
+                val acc = captured.accuracyMeters.toInt().coerceAtLeast(1)
+                gpsSuccessNote = "কোড: ${captured.plusCode} (±${BengaliFormat.toBengaliDigits(acc)} মিটার)"
+            },
+            onError = { msg ->
+                isFetchingGps = false
+                mapError = msg
+            }
+        )
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            startGpsCapture()
+        } else {
+            mapError = "লোকেশন অনুমতি না দেওয়ায় অটো ম্যাপ কোড নেওয়া যায়নি"
+        }
+    }
+
+    val duplicateCustomer = remember(phone, existingCustomers, existingCustomer?.id) {
+        fun normalizeBdPhone(raw: String): String {
+            val digits = BengaliFormat.toEnglishDigits(raw).filter { it.isDigit() }
+            return when {
+                digits.startsWith("880") && digits.length >= 13 -> digits.removePrefix("88")
+                digits.startsWith("88") && digits.length >= 12 -> digits.removePrefix("88")
+                else -> digits
+            }
+        }
+        val typed = normalizeBdPhone(phone)
+        if (typed.length < 7) null
+        else existingCustomers.firstOrNull { other ->
+            if (existingCustomer != null && other.id == existingCustomer.id) return@firstOrNull false
+            val otherNorm = normalizeBdPhone(other.phone)
+            otherNorm.length >= 7 && otherNorm == typed
+        }
+    }
 
     val contactPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -494,6 +516,17 @@ fun AddCustomerModal(
                     onValueChange = { phone = it },
                     label = { Text("মোবাইল নম্বর *") },
                     singleLine = true,
+                    isError = duplicateCustomer != null,
+                    supportingText = duplicateCustomer?.let { dup ->
+                        {
+                            Text(
+                                text = "সতর্কতা: এই নম্বরটি আগেই \"${dup.name}\" এর নামে সেভ করা আছে!",
+                                color = ext.danger,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.testTag("duplicate_phone_warning")
+                            )
+                        }
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     modifier = Modifier.fillMaxWidth().testTag("customer_phone_input")
                 )
@@ -505,63 +538,233 @@ fun AddCustomerModal(
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (showLocationUrlField || onSaveLocationUrl != null) {
-                    OutlinedTextField(
-                        value = locationUrl,
-                        onValueChange = {
-                            locationUrl = it
-                            mapError = null
-                        },
-                        label = { Text("গুগল ম্যাপ লোকেশন লিংক (ঐচ্ছিক)") },
-                        placeholder = { Text("https://maps.app.goo.gl/...") },
-                        singleLine = true,
-                        leadingIcon = {
-                            Icon(
-                                Icons.Outlined.Map,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        trailingIcon = {
-                            if (locationUrl.isNotBlank()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(
-                                        onClick = {
-                                            openCustomerMap(
-                                                context = context,
-                                                locationUrl = locationUrl,
-                                                address = address,
-                                                marketArea = marketArea,
-                                                onError = { mapError = it }
+                    val savedCodeBadge = remember(locationUrl) {
+                        LocationCodeHelper.displayCodeBadge(locationUrl)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = {
+                                if (LocationCodeHelper.hasLocationPermission(context)) {
+                                    startGpsCapture()
+                                } else {
+                                    locationPermissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.ACCESS_FINE_LOCATION,
+                                            Manifest.permission.ACCESS_COARSE_LOCATION
+                                        )
+                                    )
+                                }
+                            },
+                            enabled = !isFetchingGps,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("capture_gps_location_btn")
+                        ) {
+                            if (isFetchingGps) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("লোকেশন কোড নেওয়া হচ্ছে...")
+                            } else {
+                                Icon(
+                                    Icons.Filled.MyLocation,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (locationUrl.isBlank()) "বর্তমান লোকেশন নিন (অটো ম্যাপ কোড)"
+                                    else "বর্তমান লোকেশন দিয়ে আপডেট করুন"
+                                )
+                            }
+                        }
+
+                        if (gpsSuccessNote != null || savedCodeBadge != null) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = ext.successBg,
+                                border = BorderStroke(1.dp, ext.success.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("saved_location_code_badge")
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "দোকানের ম্যাপ কোড সেট করা আছে",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ext.success
+                                    )
+                                    Text(
+                                        text = gpsSuccessNote ?: savedCodeBadge.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        TextButton(
+                                            onClick = {
+                                                val ok = LocationCodeHelper.copyLocationToClipboard(
+                                                    context = context,
+                                                    name = name,
+                                                    phone = phone,
+                                                    address = address,
+                                                    locationUrl = locationUrl
+                                                )
+                                                if (ok) {
+                                                    gpsSuccessNote = "ম্যাপ কোড ও লিংক কপি হয়েছে"
+                                                    mapError = null
+                                                } else {
+                                                    mapError = "কপি করা যায়নি"
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("copy_map_code_btn")
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.ContentCopy,
+                                                contentDescription = "ম্যাপ কোড কপি করুন",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
                                             )
-                                        },
-                                        modifier = Modifier.testTag("customer_map_preview_btn")
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.OpenInNew,
-                                            contentDescription = "ম্যাপে দেখুন",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            locationUrl = ""
-                                            mapError = null
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("কপি", color = MaterialTheme.colorScheme.primary)
                                         }
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Clear,
-                                            contentDescription = "লিংক মুছুন",
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                        TextButton(
+                                            onClick = {
+                                                LocationCodeHelper.shareLocation(
+                                                    context = context,
+                                                    name = name,
+                                                    phone = phone,
+                                                    address = address,
+                                                    locationUrl = locationUrl,
+                                                    onError = { mapError = it }
+                                                )
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("share_map_code_btn")
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Share,
+                                                contentDescription = "লোকেশন শেয়ার করুন",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("শেয়ার", color = MaterialTheme.colorScheme.primary)
+                                        }
+                                        Spacer(Modifier.weight(1f))
+                                        TextButton(
+                                            onClick = {
+                                                openCustomerMap(
+                                                    context = context,
+                                                    locationUrl = locationUrl,
+                                                    address = address,
+                                                    marketArea = marketArea,
+                                                    onError = { mapError = it }
+                                                )
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("customer_map_direction_btn")
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Directions,
+                                                contentDescription = "ডিরেকশন দেখুন",
+                                                tint = ext.success,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("ডিরেকশন", color = ext.success)
+                                        }
                                     }
                                 }
                             }
-                        },
-                        supportingText = mapError?.let { msg -> { Text(msg, color = ext.danger) } }
-                            ?: { Text("Google Maps থেকে Share লিংক পেস্ট করুন", style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.fillMaxWidth().testTag("customer_location_url_input")
-                    )
+                        }
+
+                        OutlinedTextField(
+                            value = locationUrl,
+                            onValueChange = {
+                                locationUrl = it
+                                gpsSuccessNote = null
+                                mapError = null
+                            },
+                            label = { Text("গুগল ম্যাপ কোড / লিংক (ঐচ্ছিক)") },
+                            placeholder = { Text("অটো সেট হবে বা লিংক পেস্ট করুন") },
+                            singleLine = true,
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.Map,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            trailingIcon = {
+                                if (locationUrl.isNotBlank()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                openCustomerMap(
+                                                    context = context,
+                                                    locationUrl = locationUrl,
+                                                    address = address,
+                                                    marketArea = marketArea,
+                                                    onError = { mapError = it }
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("customer_map_preview_btn")
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.OpenInNew,
+                                                contentDescription = "ম্যাপে দেখুন",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                locationUrl = ""
+                                                gpsSuccessNote = null
+                                                mapError = null
+                                            }
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Clear,
+                                                contentDescription = "লিংক মুছুন",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            supportingText = mapError?.let { msg -> { Text(msg, color = ext.danger) } }
+                                ?: { Text("উপরের বাটনে চাপ দিলে ফোনের GPS থেকে অটো কোড সেভ হবে", style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.fillMaxWidth().testTag("customer_location_url_input")
+                        )
+                    }
                 }
                 if (showMarketAreaField || marketAreaOptions.isNotEmpty()) {
                     OutlinedTextField(
@@ -606,9 +809,13 @@ fun AddCustomerModal(
             Button(
                 onClick = {
                     if (name.isNotBlank() && phone.isNotBlank()) {
-                        onSaveMarketArea?.invoke(marketArea.trim())
-                        onSaveLocationUrl?.invoke(locationUrl.trim())
-                        onSave(name, phone, address, BengaliFormat.parseAmount(openingStr))
+                        if (duplicateCustomer != null) {
+                            showDuplicateConfirm = true
+                        } else {
+                            onSaveMarketArea?.invoke(marketArea.trim())
+                            onSaveLocationUrl?.invoke(locationUrl.trim())
+                            onSave(name, phone, address, BengaliFormat.parseAmount(openingStr))
+                        }
                     }
                 },
                 enabled = name.isNotBlank() && phone.isNotBlank(),
@@ -621,6 +828,44 @@ fun AddCustomerModal(
             TextButton(onClick = onDismiss) { Text("বাতিল") }
         }
     )
+
+    if (showDuplicateConfirm && duplicateCustomer != null) {
+        AlertDialog(
+            onDismissRequest = { showDuplicateConfirm = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.WarningAmber,
+                    contentDescription = null,
+                    tint = ext.danger
+                )
+            },
+            title = { Text("একই ফোন নম্বর পাওয়া গেছে") },
+            text = {
+                Text(
+                    "\"${BengaliFormat.toEnglishDigits(phone)}\" নম্বরটি আগেই \"${duplicateCustomer.name}\" এর নামে সেভ করা আছে। তবুও কি নতুন করে সেভ করতে চান?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDuplicateConfirm = false
+                        onSaveMarketArea?.invoke(marketArea.trim())
+                        onSaveLocationUrl?.invoke(locationUrl.trim())
+                        onSave(name, phone, address, BengaliFormat.parseAmount(openingStr))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.danger),
+                    modifier = Modifier.testTag("confirm_duplicate_customer_save_btn")
+                ) {
+                    Text("তবুও সেভ করুন")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDuplicateConfirm = false }) {
+                    Text("বাতিল")
+                }
+            }
+        )
+    }
 
     if (showFallbackDirectory) {
         AlertDialog(
@@ -1042,25 +1287,6 @@ fun DragonDrawerContent(
             Spacer(Modifier.height(10.dp))
 
             NavigationDrawerItem(
-                label = { Text(s.darkMode) },
-                selected = false,
-                onClick = onToggleDarkMode,
-                icon = {
-                    Icon(
-                        if (settings.isDarkMode) Icons.Filled.DarkMode else Icons.Outlined.LightMode,
-                        contentDescription = null
-                    )
-                },
-                badge = {
-                    Switch(
-                        checked = settings.isDarkMode,
-                        onCheckedChange = { onToggleDarkMode() }
-                    )
-                },
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-            )
-
-            NavigationDrawerItem(
                 label = { Text(s.languageMenu) },
                 selected = false,
                 onClick = {
@@ -1113,19 +1339,6 @@ fun DragonDrawerContent(
                 modifier = Modifier
                     .padding(NavigationDrawerItemDefaults.ItemPadding)
                     .testTag("language_drawer_item")
-            )
-
-            NavigationDrawerItem(
-                label = { Text(s.themeCustomize) },
-                selected = false,
-                onClick = {
-                    onCloseDrawer()
-                    onNavigate("theme_settings")
-                },
-                icon = { Icon(Icons.Outlined.Palette, contentDescription = null) },
-                modifier = Modifier
-                    .padding(NavigationDrawerItemDefaults.ItemPadding)
-                    .testTag("theme_customizer_drawer_item")
             )
 
             NavigationDrawerItem(

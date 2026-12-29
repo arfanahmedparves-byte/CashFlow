@@ -85,6 +85,7 @@ object CloudCollections {
     const val TRASH_ITEMS = "trashItems"
     const val PRODUCT_BUNDLES = "productBundles"
     const val MESSAGE_TEMPLATES = "messageTemplates"
+    const val PARKED_BILLS = "parkedBills"
 
     val ALL_SUBCOLLECTIONS = listOf(
         CUSTOMERS,
@@ -111,7 +112,8 @@ object CloudCollections {
         CHEQUE_INSTALLMENTS,
         TRASH_ITEMS,
         PRODUCT_BUNDLES,
-        MESSAGE_TEMPLATES
+        MESSAGE_TEMPLATES,
+        PARKED_BILLS
     )
 }
 
@@ -1524,6 +1526,54 @@ class FirestoreCloudSync(
                 category = doc.getString("category") ?: "সাধারণ",
                 body = doc.getString("body").orEmpty(),
                 updatedAt = (doc.get("localUpdatedAt") as? Number)?.toLong() ?: System.currentTimeMillis()
+            )
+        }
+
+        fun parkedBillCreateMap(b: ParkedBillEntity): Map<String, Any> = buildMap {
+            put("label", b.label.ifBlank { "হোল্ড বিল" }.take(120))
+            if (b.customerId != null) put("customerId", b.customerId.coerceAtLeast(0L))
+            put("customerName", b.customerName.take(120))
+            put("customerPhone", b.customerPhone.take(40))
+            put("itemsJson", b.itemsJson.take(40000))
+            put("discount", b.discount.coerceAtLeast(0.0))
+            put("paidAmount", b.paidAmount.coerceAtLeast(0.0))
+            put("paidEditedManually", b.paidEditedManually)
+            put("note", b.note.take(500))
+            put("totalAmount", b.totalAmount.coerceAtLeast(0.0))
+            put("localCreatedAt", b.createdAt.coerceAtLeast(0L))
+            put("createdAt", FieldValue.serverTimestamp())
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
+
+        fun parkedBillUpdateMap(b: ParkedBillEntity): Map<String, Any> = buildMap {
+            put("label", b.label.ifBlank { "হোল্ড বিল" }.take(120))
+            put("customerId", b.customerId?.coerceAtLeast(0L))
+            put("customerName", b.customerName.take(120))
+            put("customerPhone", b.customerPhone.take(40))
+            put("itemsJson", b.itemsJson.take(40000))
+            put("discount", b.discount.coerceAtLeast(0.0))
+            put("paidAmount", b.paidAmount.coerceAtLeast(0.0))
+            put("paidEditedManually", b.paidEditedManually)
+            put("note", b.note.take(500))
+            put("totalAmount", b.totalAmount.coerceAtLeast(0.0))
+            put("updatedAt", FieldValue.serverTimestamp())
+        }.filterValues { it != null }.mapValues { it.value!! }
+
+        fun parseParkedBill(doc: DocumentSnapshot): ParkedBillEntity? {
+            val id = doc.id.toLongOrNull() ?: return null
+            return ParkedBillEntity(
+                id = id,
+                label = doc.getString("label").orEmpty(),
+                customerId = (doc.get("customerId") as? Number)?.toLong(),
+                customerName = doc.getString("customerName").orEmpty(),
+                customerPhone = doc.getString("customerPhone").orEmpty(),
+                itemsJson = doc.getString("itemsJson") ?: "[]",
+                discount = (doc.get("discount") as? Number)?.toDouble() ?: 0.0,
+                paidAmount = (doc.get("paidAmount") as? Number)?.toDouble() ?: 0.0,
+                paidEditedManually = doc.getBoolean("paidEditedManually") ?: false,
+                note = doc.getString("note").orEmpty(),
+                totalAmount = (doc.get("totalAmount") as? Number)?.toDouble() ?: 0.0,
+                createdAt = (doc.get("localCreatedAt") as? Number)?.toLong() ?: System.currentTimeMillis()
             )
         }
     }

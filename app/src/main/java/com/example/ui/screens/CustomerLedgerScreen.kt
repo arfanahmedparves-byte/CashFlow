@@ -42,6 +42,7 @@ import com.example.data.local.ShopSettings
 import com.example.ui.components.*
 import com.example.ui.theme.LocalDragonColors
 import com.example.util.BengaliFormat
+import com.example.util.LocationCodeHelper
 import com.example.util.PrintHelper
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -51,6 +52,7 @@ fun CustomerLedgerScreen(
     entries: List<LedgerEntryEntity>,
     settings: ShopSettings,
     marketAreaOptions: List<String> = emptyList(),
+    existingCustomers: List<CustomerEntity> = emptyList(),
     onBack: () -> Unit,
     onAddEntry: (
         type: LedgerType,
@@ -75,6 +77,9 @@ fun CustomerLedgerScreen(
     val ext = LocalDragonColors.current
 
     var selectedPill by remember { mutableStateOf<LedgerType?>(null) } // null = সব
+    val ledgerListState = rememberPersistentLazyListState(
+        key = "ledger_${customer?.id ?: 0}_${selectedPill?.name ?: "ALL"}"
+    )
     var showPillFilters by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showEntrySheet by remember { mutableStateOf(false) }
@@ -250,6 +255,40 @@ fun CustomerLedgerScreen(
                                         openCurrentCustomerMap()
                                     }
                                 )
+                                if (customer.locationUrl.isNotBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text("ম্যাপ কোড কপি করুন") },
+                                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            val ok = LocationCodeHelper.copyLocationToClipboard(
+                                                context = context,
+                                                name = customer.name,
+                                                phone = customer.phone,
+                                                address = customer.address,
+                                                locationUrl = customer.locationUrl
+                                            )
+                                            onShowMessage(if (ok) "ম্যাপ কোড ও লিংক কপি হয়েছে" else "কপি করা যায়নি")
+                                        },
+                                        modifier = Modifier.testTag("ledger_menu_copy_map_code")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("লোকেশন শেয়ার করুন") },
+                                        leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            LocationCodeHelper.shareLocation(
+                                                context = context,
+                                                name = customer.name,
+                                                phone = customer.phone,
+                                                address = customer.address,
+                                                locationUrl = customer.locationUrl,
+                                                onError = { onShowMessage(it) }
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("ledger_menu_share_map_code")
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("মেসেজ") },
                                     leadingIcon = { Icon(Icons.Outlined.Sms, contentDescription = null) },
@@ -404,13 +443,82 @@ fun CustomerLedgerScreen(
                                     tint = if (customer.locationUrl.isNotBlank()) MaterialTheme.colorScheme.primary else ext.mutedText,
                                     modifier = Modifier.size(14.dp)
                                 )
+                                val plusCodeText = remember(customer.locationUrl) {
+                                    LocationCodeHelper.extractCoords(customer.locationUrl)?.let { (lat, lng) ->
+                                        LocationCodeHelper.encodePlusCode(lat, lng)
+                                    }
+                                }
                                 Text(
-                                    text = customer.address.trim().ifBlank { "গুগল ম্যাপ লোকেশন সেভ করা আছে" },
+                                    text = buildString {
+                                        val addr = customer.address.trim()
+                                        if (addr.isNotBlank()) append(addr)
+                                        if (plusCodeText != null) {
+                                            if (isNotEmpty()) append(" • ")
+                                            append("কোড: $plusCodeText")
+                                        } else if (isEmpty()) {
+                                            append("গুগল ম্যাপ লোকেশন সেভ করা আছে")
+                                        }
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (customer.locationUrl.isNotBlank()) MaterialTheme.colorScheme.primary else ext.mutedText,
                                     maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
+                            }
+                            if (customer.locationUrl.isNotBlank()) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                ) {
+                                    AssistChip(
+                                        onClick = {
+                                            val ok = LocationCodeHelper.copyLocationToClipboard(
+                                                context = context,
+                                                name = customer.name,
+                                                phone = customer.phone,
+                                                address = customer.address,
+                                                locationUrl = customer.locationUrl
+                                            )
+                                            onShowMessage(if (ok) "ম্যাপ কোড ও লিংক কপি হয়েছে" else "কপি করা যায়নি")
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.ContentCopy,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        },
+                                        label = { Text("কোড কপি", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("ledger_copy_map_code_chip")
+                                    )
+                                    AssistChip(
+                                        onClick = {
+                                            LocationCodeHelper.shareLocation(
+                                                context = context,
+                                                name = customer.name,
+                                                phone = customer.phone,
+                                                address = customer.address,
+                                                locationUrl = customer.locationUrl,
+                                                onError = { onShowMessage(it) }
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.Share,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        },
+                                        label = { Text("শেয়ার", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("ledger_share_map_code_chip")
+                                    )
+                                }
                             }
                         }
                     }
@@ -622,6 +730,7 @@ fun CustomerLedgerScreen(
                 }
             } else {
                 LazyColumn(
+                    state = ledgerListState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -792,6 +901,7 @@ fun CustomerLedgerScreen(
         var editedLocationUrl by remember(customer) { mutableStateOf(customer.locationUrl) }
         AddCustomerModal(
             existingCustomer = customer,
+            existingCustomers = existingCustomers,
             marketAreaOptions = marketAreaOptions,
             showMarketAreaField = true,
             onSaveMarketArea = { editedMarketArea = it },

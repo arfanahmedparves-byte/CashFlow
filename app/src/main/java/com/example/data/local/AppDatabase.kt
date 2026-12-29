@@ -34,9 +34,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ProductBundleEntity::class,
         MessageTemplateEntity::class,
         CashClosingEntity::class,
-        MarketScheduleEntity::class
+        MarketScheduleEntity::class,
+        ParkedBillEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class DragonDatabase : RoomDatabase() {
@@ -282,6 +283,29 @@ abstract class DragonDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS parked_bills (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        label TEXT NOT NULL,
+                        customerId INTEGER,
+                        customerName TEXT NOT NULL,
+                        customerPhone TEXT NOT NULL,
+                        itemsJson TEXT NOT NULL,
+                        discount REAL NOT NULL,
+                        paidAmount REAL NOT NULL,
+                        paidEditedManually INTEGER NOT NULL,
+                        note TEXT NOT NULL,
+                        totalAmount REAL NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): DragonDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -301,7 +325,8 @@ abstract class DragonDatabase : RoomDatabase() {
                         MIGRATION_8_9,
                         MIGRATION_9_10,
                         MIGRATION_10_11,
-                        MIGRATION_11_12
+                        MIGRATION_11_12,
+                        MIGRATION_12_13
                     )
                     .build()
                     .also { INSTANCE = it }

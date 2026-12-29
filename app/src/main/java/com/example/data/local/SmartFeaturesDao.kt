@@ -269,5 +269,30 @@ interface SmartFeaturesDao {
 
     @Query("DELETE FROM market_schedules")
     suspend fun clearAllMarketSchedules()
+
+    // 10. Parked / Held POS Bills (#186)
+    @Query("SELECT * FROM parked_bills ORDER BY createdAt DESC, id DESC")
+    fun observeParkedBills(): Flow<List<ParkedBillEntity>>
+
+    @Query("SELECT * FROM parked_bills")
+    suspend fun getAllParkedBillsOnce(): List<ParkedBillEntity>
+
+    @Query("SELECT * FROM parked_bills WHERE id = :id LIMIT 1")
+    suspend fun getParkedBillById(id: Long): ParkedBillEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertParkedBill(bill: ParkedBillEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllParkedBills(list: List<ParkedBillEntity>)
+
+    @Query("DELETE FROM parked_bills WHERE id = :id")
+    suspend fun deleteParkedBill(id: Long)
+
+    @Query("DELETE FROM parked_bills WHERE id IN (:ids)")
+    suspend fun deleteParkedBillsByIds(ids: List<Long>)
+
+    @Query("DELETE FROM parked_bills")
+    suspend fun clearAllParkedBills()
 }
 

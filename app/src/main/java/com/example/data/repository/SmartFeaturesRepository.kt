@@ -29,6 +29,7 @@ class SmartFeaturesRepository(
     val messageTemplates: Flow<List<MessageTemplateEntity>> = dao.observeTemplates()
     val cashClosings: Flow<List<CashClosingEntity>> = dao.observeCashClosings()
     val marketSchedules: Flow<List<MarketScheduleEntity>> = dao.observeMarketSchedules()
+    val parkedBills: Flow<List<ParkedBillEntity>> = dao.observeParkedBills()
 
     // ---- 1. Returns & Damage ----
     suspend fun recordStockAdjustment(
@@ -550,6 +551,31 @@ class SmartFeaturesRepository(
     suspend fun deleteMarketSchedule(id: Long) = withContext(Dispatchers.IO) {
         dao.deleteMarketSchedule(id)
         dragonRepo.queueMarketScheduleDeleteAndFlush(id)
+    }
+
+    // ---- 13. Parked / Held POS Bills (#186) ----
+    suspend fun saveParkedBill(bill: ParkedBillEntity): Long = withContext(Dispatchers.IO) {
+        val id = if (bill.id == 0L) UniqueIdGenerator.nextId() else bill.id
+        dao.upsertParkedBill(
+            bill.copy(
+                id = id,
+                label = bill.label.ifBlank { "হোল্ড বিল" }.trim(),
+                customerName = bill.customerName.trim(),
+                customerPhone = bill.customerPhone.trim(),
+                note = bill.note.trim(),
+                discount = bill.discount.coerceAtLeast(0.0),
+                paidAmount = bill.paidAmount.coerceAtLeast(0.0),
+                totalAmount = bill.totalAmount.coerceAtLeast(0.0),
+                createdAt = if (bill.createdAt > 0L) bill.createdAt else System.currentTimeMillis()
+            )
+        )
+        dragonRepo.queueParkedBillUpsertAndFlush(id)
+        id
+    }
+
+    suspend fun deleteParkedBill(id: Long) = withContext(Dispatchers.IO) {
+        dao.deleteParkedBill(id)
+        dragonRepo.queueParkedBillDeleteAndFlush(id)
     }
 }
 

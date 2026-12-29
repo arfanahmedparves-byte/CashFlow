@@ -30,6 +30,7 @@ import com.example.util.BengaliFormat
 import com.example.util.MarketReminderScheduler
 import com.example.util.PdfCsvExporter
 import com.example.util.ReminderNotificationHelper
+import com.example.util.SmartSearch
 
 // ==================== 1. Global Search Screen ====================
 @Composable
@@ -51,25 +52,25 @@ fun GlobalSearchScreen(
     val q = query.trim()
 
     val matchedCustomers = remember(q, customers) {
-        if (q.isEmpty()) emptyList() else customers.filter { it.name.contains(q, true) || it.phone.contains(q, true) }.take(8)
+        if (q.isEmpty()) emptyList() else customers.filter { SmartSearch.matches(q, it.name, it.phone, it.address, it.marketArea) }.take(8)
     }
     val matchedSuppliers = remember(q, suppliers) {
-        if (q.isEmpty()) emptyList() else suppliers.filter { it.name.contains(q, true) || it.phone.contains(q, true) || it.companyName.contains(q, true) }.take(6)
+        if (q.isEmpty()) emptyList() else suppliers.filter { SmartSearch.matches(q, it.name, it.phone, it.companyName) }.take(6)
     }
     val matchedProducts = remember(q, products) {
-        if (q.isEmpty()) emptyList() else products.filter { it.name.contains(q, true) || it.barcode.contains(q, true) || it.category.contains(q, true) }.take(8)
+        if (q.isEmpty()) emptyList() else products.filter { SmartSearch.matches(q, it.name, it.barcode, it.category, it.brand) }.take(8)
     }
     val matchedOrders = remember(q, orders) {
-        if (q.isEmpty()) emptyList() else orders.filter { it.orderNo.contains(q, true) || it.customerName.contains(q, true) || it.itemsSummary.contains(q, true) }.take(6)
+        if (q.isEmpty()) emptyList() else orders.filter { SmartSearch.matches(q, it.orderNo, it.customerName, it.itemsSummary) }.take(6)
     }
     val matchedSales = remember(q, sales) {
-        if (q.isEmpty()) emptyList() else sales.filter { it.invoiceNo.contains(q, true) || it.customerName.contains(q, true) || it.itemsSummary.contains(q, true) }.take(6)
+        if (q.isEmpty()) emptyList() else sales.filter { SmartSearch.matches(q, it.invoiceNo, it.customerName, it.itemsSummary) }.take(6)
     }
     val matchedNotes = remember(q, notes) {
-        if (q.isEmpty()) emptyList() else notes.filter { it.title.contains(q, true) || it.content.contains(q, true) }.take(6)
+        if (q.isEmpty()) emptyList() else notes.filter { SmartSearch.matches(q, it.title, it.content) }.take(6)
     }
     val matchedStaff = remember(q, staffList) {
-        if (q.isEmpty()) emptyList() else staffList.filter { it.name.contains(q, true) || it.phone.contains(q, true) }.take(5)
+        if (q.isEmpty()) emptyList() else staffList.filter { SmartSearch.matches(q, it.name, it.phone) }.take(5)
     }
     val hasAny = matchedCustomers.isNotEmpty() || matchedSuppliers.isNotEmpty() || matchedProducts.isNotEmpty() ||
         matchedOrders.isNotEmpty() || matchedSales.isNotEmpty() || matchedNotes.isNotEmpty() || matchedStaff.isNotEmpty()

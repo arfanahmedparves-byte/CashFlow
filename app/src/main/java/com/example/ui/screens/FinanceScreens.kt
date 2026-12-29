@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +39,7 @@ import com.example.ui.components.DragonCard
 import com.example.ui.components.DragonSubTopBar
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.SmoothReveal
+import com.example.ui.components.rememberPersistentLazyListState
 import com.example.ui.theme.LocalDragonColors
 import com.example.util.BengaliFormat
 import com.example.util.LocalAppStrings
@@ -53,6 +55,7 @@ fun DueCollectionScreen(
     onRecordCollection: (customerId: Long, amount: Double, method: String, note: String) -> Unit
 ) {
     val ext = LocalDragonColors.current
+    val dueCollectionListState = rememberPersistentLazyListState("due_collection")
     val dueCustomers = remember(customers) {
         customers.sortedByDescending { it.currentBalance }
     }
@@ -86,6 +89,7 @@ fun DueCollectionScreen(
         }
     ) { innerPadding ->
         LazyColumn(
+            state = dueCollectionListState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -246,6 +250,7 @@ fun StatementCashboxScreen(
     onOpenCustomerLedger: (Long) -> Unit
 ) {
     val ext = LocalDragonColors.current
+    val cashboxListState = rememberPersistentLazyListState("cashbox")
     val totalSales = remember(sales) { sales.sumOf { it.grandTotal } }
     val totalDeposits = remember(ledgerEntries) { ledgerEntries.sumOf { it.depositAmount } }
     val totalDue = remember(customers) { customers.filter { it.currentBalance > 0.005 }.sumOf { it.currentBalance } }
@@ -267,6 +272,7 @@ fun StatementCashboxScreen(
         }
     ) { innerPadding ->
         LazyColumn(
+            state = cashboxListState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -401,8 +407,9 @@ fun BusinessNotesScreen(
     val ext = LocalDragonColors.current
     val s = LocalAppStrings.current
 
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedTagFilter by remember { mutableStateOf("ALL") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedTagFilter by rememberSaveable { mutableStateOf("ALL") }
+    val notesListState = rememberPersistentLazyListState("notes_$selectedTagFilter")
     var showEditorDialog by remember { mutableStateOf(false) }
     var showLoanEntryDialog by remember { mutableStateOf(false) }
     var editingNote by remember { mutableStateOf<BusinessNoteEntity?>(null) }
@@ -686,6 +693,7 @@ fun BusinessNotesScreen(
                     }
                 } else {
                     LazyColumn(
+                        state = notesListState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
@@ -737,6 +745,7 @@ fun BusinessNotesScreen(
                     }
                 } else {
                     LazyColumn(
+                        state = notesListState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
@@ -812,6 +821,7 @@ fun BusinessNotesScreen(
                 }
             } else {
                 LazyColumn(
+                    state = notesListState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),

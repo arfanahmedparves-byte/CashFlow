@@ -57,6 +57,9 @@ class SmartFeaturesViewModel(
     val marketSchedules: StateFlow<List<MarketScheduleEntity>> = smartRepo.marketSchedules
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val parkedBills: StateFlow<List<ParkedBillEntity>> = smartRepo.parkedBills
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _scanState = MutableStateFlow<ReceiptScanUiState>(ReceiptScanUiState.Idle)
     val scanState: StateFlow<ReceiptScanUiState> = _scanState.asStateFlow()
 
@@ -326,6 +329,20 @@ class SmartFeaturesViewModel(
         viewModelScope.launch {
             smartRepo.deleteMarketSchedule(id)
             onToast("তালিকা থেকে মুছে ফেলা হয়েছে")
+        }
+    }
+
+    fun parkBill(bill: ParkedBillEntity) {
+        viewModelScope.launch {
+            smartRepo.saveParkedBill(bill)
+            onToast("বিল হোল্ড করে রাখা হয়েছে (ক্লাউডে ব্যাকআপ হবে)")
+        }
+    }
+
+    fun deleteParkedBill(id: Long, showToast: Boolean = true) {
+        viewModelScope.launch {
+            smartRepo.deleteParkedBill(id)
+            if (showToast) onToast("হোল্ড বিল মুছে ফেলা হয়েছে")
         }
     }
 }

@@ -100,14 +100,14 @@ fun DragonEnterpriseTheme(
     content: @Composable () -> Unit
 ) {
     DragonEnterpriseTheme(
-        darkTheme = settings.isDarkMode,
-        themePrimaryHex = settings.themePrimaryHex,
-        themeSecondaryHex = settings.themeSecondaryHex,
-        themeAccentHex = settings.themeAccentHex,
-        themeBgHex = settings.themeBgHex,
-        themePhotoPath = settings.themePhotoPath,
-        themePhotoOpacity = settings.themePhotoOpacity,
-        themePhotoTarget = settings.themePhotoTarget,
+        darkTheme = false,
+        themePrimaryHex = ThemeDefaults.PRIMARY_HEX,
+        themeSecondaryHex = ThemeDefaults.SECONDARY_HEX,
+        themeAccentHex = ThemeDefaults.ACCENT_HEX,
+        themeBgHex = ThemeDefaults.BG_HEX,
+        themePhotoPath = null,
+        themePhotoOpacity = ThemeDefaults.PHOTO_OPACITY,
+        themePhotoTarget = ThemeDefaults.PHOTO_TARGET,
         appLanguage = settings.appLanguage,
         content = content
     )

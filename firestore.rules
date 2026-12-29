@@ -326,6 +326,20 @@ service cloud.firestore {
              data.localUpdatedAt is int && data.localUpdatedAt >= 0;
     }
 
+    function isValidParkedBill(data) {
+      return data.label is string && data.label.size() >= 1 && data.label.size() <= 120 &&
+             (!('customerId' in data) || data.customerId == null || (data.customerId is int && data.customerId >= 0)) &&
+             data.customerName is string && data.customerName.size() <= 120 &&
+             data.customerPhone is string && data.customerPhone.size() <= 40 &&
+             data.itemsJson is string && data.itemsJson.size() <= 40000 &&
+             isNonNegNumber(data.discount) &&
+             isNonNegNumber(data.paidAmount) &&
+             data.paidEditedManually is bool &&
+             data.note is string && data.note.size() <= 500 &&
+             isNonNegNumber(data.totalAmount) &&
+             data.localCreatedAt is int && data.localCreatedAt >= 0;
+    }
+
     // ---- User Document & Scoped Subcollections ----
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -962,6 +976,30 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'body', 'localUpdatedAt', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(templateId);
+      }
+
+      // 26. Parked / Held POS Bills
+      match /parkedBills/{billId} {
+        allow get: if isOwner(userId) && isValidId(billId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(billId) &&
+                         incoming().keys().hasAll(['label', 'customerName', 'customerPhone', 'itemsJson', 'discount', 'paidAmount', 'paidEditedManually', 'note', 'totalAmount', 'localCreatedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['label', 'customerId', 'customerName', 'customerPhone', 'itemsJson', 'discount', 'paidAmount', 'paidEditedManually', 'note', 'totalAmount', 'localCreatedAt', 'createdAt', 'updatedAt']) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         isValidParkedBill(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(billId) &&
+                         isValidParkedBill(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().localCreatedAt == existing().localCreatedAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['label', 'customerId', 'customerName', 'customerPhone', 'itemsJson', 'discount', 'paidAmount', 'paidEditedManually', 'note', 'totalAmount', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(billId);
       }
     }
   }

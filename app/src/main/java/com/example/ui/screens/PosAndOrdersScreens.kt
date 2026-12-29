@@ -41,6 +41,7 @@ import com.example.data.local.CatalogTagEntity
 import com.example.data.local.CustomerEntity
 import com.example.data.local.LineItemDto
 import com.example.data.local.OrderEntity
+import com.example.data.local.ParkedBillEntity
 import com.example.data.local.ProductEntity
 import com.example.data.local.ShopSettings
 import com.example.ui.components.*
@@ -48,8 +49,10 @@ import com.example.ui.theme.LocalDragonColors
 import com.example.util.BengaliFormat
 import com.example.util.ContactHelper
 import com.example.util.PrintHelper
+import com.example.util.SmartSearch
 import kotlinx.coroutines.launch
 import java.util.Calendar
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 private data class PosCartRow(
@@ -99,9 +102,14 @@ fun PosSaleScreen(
         onCompleted: (Long) -> Unit
     ) -> Unit,
     onOpenInvoicePrinter: (Long) -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    parkedBills: List<ParkedBillEntity> = emptyList(),
+    onParkBill: ((ParkedBillEntity) -> Unit)? = null,
+    onDeleteParkedBill: ((Long) -> Unit)? = null,
+    onAddCustomerWithLocation: ((name: String, phone: String, address: String, openingBalance: Double, locationUrl: String, onDone: (Long) -> Unit) -> Unit)? = null
 ) {
     val ext = LocalDragonColors.current
+    val posListState = rememberPersistentLazyListState("pos_sale")
     var saleTimestamp by remember { mutableStateOf(System.currentTimeMillis()) }
     var selectedCustomer by remember { mutableStateOf<CustomerEntity?>(null) }
 
@@ -116,6 +124,12 @@ fun PosSaleScreen(
 
     val cartRows = remember { mutableStateListOf<PosCartRow>() }
     var nextRowUid by remember { mutableLongStateOf(1L) }
+    var bargainingRowIndex by remember { mutableStateOf<Int?>(null) }
+    var showParkedBillsDialog by remember { mutableStateOf(false) }
+    var showHoldNoteDialog by remember { mutableStateOf(false) }
+    var holdBillLabel by remember { mutableStateOf("") }
+    var holdBillNote by remember { mutableStateOf("") }
+    var activeRestoredParkedId by remember { mutableStateOf<Long?>(null) }
 
     var discountStr by remember { mutableStateOf("") }
     var paidStr by remember { mutableStateOf("") }
@@ -167,11 +181,36 @@ fun PosSaleScreen(
             DragonSubTopBar(
                 title = "নতুন বিক্রয়",
                 subtitle = "পণ্য যোগ ও ম্যানুয়াল মূল্য নির্ধারণ",
-                onBack = onBack
+                onBack = onBack,
+                actions = {
+                    if (onParkBill != null) {
+                        TextButton(
+                            onClick = { showParkedBillsDialog = true },
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("pos_parked_bills_btn")
+                        ) {
+                            Icon(
+                                Icons.Outlined.PauseCircleOutline,
+                                contentDescription = "হোল্ড বিল",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (parkedBills.isNotEmpty()) {
+                                    "হোল্ড (${BengaliFormat.toBengaliDigits(parkedBills.size)})"
+                                } else "হোল্ড",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
             )
         }
     ) { innerPadding ->
         LazyColumn(
+            state = posListState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -510,15 +549,31 @@ fun PosSaleScreen(
                                         }
                                     }
 
-                                    Text(
-                                        text = if (row.catalogSellingPrice > 0) {
-                                            BengaliFormat.formatNumber(row.catalogSellingPrice)
-                                        } else "—",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        textAlign = TextAlign.Center,
-                                        color = ext.mutedText,
-                                        modifier = Modifier.weight(0.95f)
-                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(0.95f)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { bargainingRowIndex = idx }
+                                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                                            .testTag("pos_bargain_price_btn_$idx"),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = if (row.catalogSellingPrice > 0) {
+                                                BengaliFormat.formatNumber(row.catalogSellingPrice)
+                                            } else "—",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            textAlign = TextAlign.Center,
+                                            color = if (row.catalogSellingPrice > 0) MaterialTheme.colorScheme.primary else ext.mutedText
+                                        )
+                                        Text(
+                                            text = "দরদাম",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontSize = 9.sp,
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
+                                            maxLines = 1
+                                        )
+                                    }
 
                                     Column(
                                         modifier = Modifier
@@ -526,6 +581,9 @@ fun PosSaleScreen(
                                             .padding(horizontal = 2.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
+                                        val priceDiff = if (row.catalogSellingPrice > 0.0) {
+                                            row.rate - row.catalogSellingPrice
+                                        } else 0.0
                                         PosCompactNumberField(
                                             value = row.rateText,
                                             onValueChange = { newText ->
@@ -535,12 +593,32 @@ fun PosSaleScreen(
                                             isError = row.rate <= 0.0,
                                             modifier = Modifier.heightIn(min = 34.dp)
                                         )
-                                        Text(
-                                            text = " ",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontSize = 10.sp,
-                                            maxLines = 1
-                                        )
+                                        if (row.catalogSellingPrice > 0.0 && abs(priceDiff) > 0.005) {
+                                            val diffText = if (priceDiff < 0) {
+                                                "-৳${BengaliFormat.formatNumber(abs(priceDiff))}"
+                                            } else {
+                                                "+৳${BengaliFormat.formatNumber(priceDiff)}"
+                                            }
+                                            Text(
+                                                text = diffText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (priceDiff < 0) ext.warning else ext.success,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .clickable { bargainingRowIndex = idx }
+                                                    .testTag("pos_price_diff_$idx")
+                                            )
+                                        } else {
+                                            Text(
+                                                text = " ",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
 
                                     Column(
@@ -725,6 +803,10 @@ fun PosSaleScreen(
                                 discountStr = ""
                                 paidStr = ""
                                 paidEditedManually = false
+                                activeRestoredParkedId?.let { rid ->
+                                    onDeleteParkedBill?.invoke(rid)
+                                    activeRestoredParkedId = null
+                                }
                             }
                         },
                         shape = RoundedCornerShape(12.dp),
@@ -740,6 +822,36 @@ fun PosSaleScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                    if (onParkBill != null && cartRows.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                holdBillLabel = selectedCustomer?.name
+                                    ?: "হোল্ড বিল #${BengaliFormat.toBengaliDigits(parkedBills.size + 1)}"
+                                holdBillNote = ""
+                                showHoldNoteDialog = true
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("pos_hold_bill_btn")
+                        ) {
+                            Icon(
+                                Icons.Outlined.PauseCircleOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "বিল হোল্ড করে রাখুন (পরে শেষ করবেন)",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
@@ -789,15 +901,384 @@ fun PosSaleScreen(
         )
     }
 
-    // Add Customer Modal (already includes Phone Contacts + Directory)
+    // Add Customer Modal (already includes Phone Contacts + Directory + GPS Map Code)
     if (showAddCustomerModal) {
+        var newLocUrl by remember { mutableStateOf("") }
         AddCustomerModal(
+            existingCustomers = customers,
+            showLocationUrlField = true,
+            onSaveLocationUrl = { newLocUrl = it },
             onDismiss = { showAddCustomerModal = false },
             onSave = { name, phone, address, opening ->
-                onAddCustomer(name, phone, address, opening) { newCustId ->
-                    pendingSelectCustomerId = newCustId
+                if (onAddCustomerWithLocation != null) {
+                    onAddCustomerWithLocation(name, phone, address, opening, newLocUrl) { newCustId ->
+                        pendingSelectCustomerId = newCustId
+                    }
+                } else {
+                    onAddCustomer(name, phone, address, opening) { newCustId ->
+                        pendingSelectCustomerId = newCustId
+                    }
                 }
                 showAddCustomerModal = false
+            }
+        )
+    }
+
+    // #186 Save Current Cart as Parked Bill Dialog
+    if (showHoldNoteDialog && onParkBill != null) {
+        AlertDialog(
+            onDismissRequest = { showHoldNoteDialog = false },
+            title = {
+                Text(
+                    "বিল হোল্ড করে রাখুন",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "মোট ${BengaliFormat.toBengaliDigits(cartRows.size)}টি পণ্য • ${BengaliFormat.formatTaka(grandTotal)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    OutlinedTextField(
+                        value = holdBillLabel,
+                        onValueChange = { holdBillLabel = it },
+                        label = { Text("বিলের নাম / চেনার উপায়") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("hold_bill_label_input")
+                    )
+                    OutlinedTextField(
+                        value = holdBillNote,
+                        onValueChange = { holdBillNote = it },
+                        label = { Text("নোট (ঐচ্ছিক)") },
+                        placeholder = { Text("যেমন: টাকা আনতে গেছে") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("hold_bill_note_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val lineItems = cartRows.map { row ->
+                            LineItemDto(
+                                productId = row.productId,
+                                productName = row.productName,
+                                unit = row.unit,
+                                rate = row.rate,
+                                quantity = row.qty,
+                                total = row.total
+                            )
+                        }
+                        val bill = ParkedBillEntity(
+                            id = activeRestoredParkedId ?: 0L,
+                            label = holdBillLabel.trim().ifBlank {
+                                selectedCustomer?.name ?: "হোল্ড বিল #${BengaliFormat.toBengaliDigits(parkedBills.size + 1)}"
+                            },
+                            customerId = selectedCustomer?.id,
+                            customerName = selectedCustomer?.name.orEmpty(),
+                            customerPhone = selectedCustomer?.phone.orEmpty(),
+                            itemsJson = LineItemDto.toJson(lineItems),
+                            discount = discount,
+                            paidAmount = paidAmount,
+                            paidEditedManually = paidEditedManually,
+                            note = holdBillNote.trim(),
+                            totalAmount = grandTotal,
+                            createdAt = System.currentTimeMillis()
+                        )
+                        onParkBill(bill)
+                        cartRows.clear()
+                        selectedCustomer = null
+                        discountStr = ""
+                        paidStr = ""
+                        paidEditedManually = false
+                        activeRestoredParkedId = null
+                        showHoldNoteDialog = false
+                    },
+                    modifier = Modifier.testTag("confirm_hold_bill_btn")
+                ) {
+                    Text("হোল্ড করুন")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHoldNoteDialog = false }) { Text("বাতিল") }
+            }
+        )
+    }
+
+    // #186 Parked Bills List Dialog
+    if (showParkedBillsDialog) {
+        AlertDialog(
+            onDismissRequest = { showParkedBillsDialog = false },
+            title = {
+                Text(
+                    "হোল্ড করা বিলসমূহ (${BengaliFormat.toBengaliDigits(parkedBills.size)})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                if (parkedBills.isEmpty()) {
+                    Text(
+                        "এখন কোনো বিল হোল্ড করা নেই। কোনো কাস্টমার টাকা আনতে বা ফোন করতে গেলে \"বিল হোল্ড করে রাখুন\" বাটনে চাপ দিন।",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ext.mutedText
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(parkedBills, key = { it.id }) { parked ->
+                            val parsedItems = remember(parked.itemsJson) { LineItemDto.fromJson(parked.itemsJson) }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ext.subtleSurface,
+                                border = BorderStroke(1.dp, ext.cardBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("parked_bill_item_${parked.id}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = parked.label.ifBlank { parked.customerName.ifBlank { "হোল্ড বিল" } },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = BengaliFormat.formatTaka(parked.totalAmount),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Text(
+                                        text = "${BengaliFormat.toBengaliDigits(parsedItems.size)}টি পণ্য • ${BengaliFormat.formatTime(parked.createdAt)}" +
+                                            if (parked.note.isNotBlank()) " • ${parked.note}" else "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ext.mutedText,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        TextButton(
+                                            onClick = { onDeleteParkedBill?.invoke(parked.id) },
+                                            colors = ButtonDefaults.textButtonColors(contentColor = ext.danger),
+                                            modifier = Modifier.testTag("delete_parked_bill_${parked.id}")
+                                        ) {
+                                            Text("মুছুন")
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        Button(
+                                            onClick = {
+                                                // If current cart has unsaved items, auto-park it first? Better to warn or just swap cleanly.
+                                                if (cartRows.isNotEmpty() && onParkBill != null) {
+                                                    val currentItems = cartRows.map { r ->
+                                                        LineItemDto(r.productId, r.productName, r.unit, r.rate, r.qty, r.total)
+                                                    }
+                                                    onParkBill(
+                                                        ParkedBillEntity(
+                                                            label = selectedCustomer?.name
+                                                                ?: "হোল্ড বিল #${BengaliFormat.toBengaliDigits(parkedBills.size + 1)}",
+                                                            customerId = selectedCustomer?.id,
+                                                            customerName = selectedCustomer?.name.orEmpty(),
+                                                            customerPhone = selectedCustomer?.phone.orEmpty(),
+                                                            itemsJson = LineItemDto.toJson(currentItems),
+                                                            discount = discount,
+                                                            paidAmount = paidAmount,
+                                                            paidEditedManually = paidEditedManually,
+                                                            totalAmount = grandTotal,
+                                                            createdAt = System.currentTimeMillis()
+                                                        )
+                                                    )
+                                                }
+                                                cartRows.clear()
+                                                parsedItems.forEach { dto ->
+                                                    val catalogPrice = products.firstOrNull { it.id == dto.productId }?.sellingPrice ?: dto.rate
+                                                    cartRows.add(
+                                                        PosCartRow(
+                                                            uid = nextRowUid++,
+                                                            productId = dto.productId,
+                                                            productName = dto.productName,
+                                                            unit = dto.unit,
+                                                            catalogSellingPrice = catalogPrice,
+                                                            rateText = formatEditablePosNum(dto.rate),
+                                                            qtyText = formatEditablePosNum(dto.quantity)
+                                                        )
+                                                    )
+                                                }
+                                                selectedCustomer = parked.customerId?.let { cid ->
+                                                    customers.firstOrNull { it.id == cid }
+                                                }
+                                                discountStr = if (parked.discount > 0.0) formatEditablePosNum(parked.discount) else ""
+                                                paidEditedManually = parked.paidEditedManually
+                                                paidStr = if (parked.paidEditedManually && parked.paidAmount > 0.0) {
+                                                    formatEditablePosNum(parked.paidAmount)
+                                                } else ""
+                                                activeRestoredParkedId = null
+                                                onDeleteParkedBill?.invoke(parked.id)
+                                                showParkedBillsDialog = false
+                                                onShowMessage("\"${parked.label}\" বিল পুনরায় খোলা হয়েছে")
+                                            },
+                                            modifier = Modifier.testTag("restore_parked_bill_${parked.id}")
+                                        ) {
+                                            Text("খুলুন")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showParkedBillsDialog = false }) { Text("বন্ধ করুন") }
+            }
+        )
+    }
+
+    // Temporary Bill-Only Bargaining Price Dialog (#106)
+    val bIdx = bargainingRowIndex
+    if (bIdx != null && bIdx in cartRows.indices) {
+        val targetRow = cartRows[bIdx]
+        var tempRateText by remember(targetRow.uid) { mutableStateOf(targetRow.rateText) }
+        val basePrice = targetRow.catalogSellingPrice
+        val parsedTemp = BengaliFormat.parseAmount(tempRateText)
+        val delta = if (basePrice > 0.0) parsedTemp - basePrice else 0.0
+
+        AlertDialog(
+            onDismissRequest = { bargainingRowIndex = null },
+            title = {
+                Text(
+                    "দরদাম / বিলের দাম",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        targetRow.productName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (basePrice > 0.0) {
+                        Text(
+                            "মূল বিক্রয়মূল্য: ${BengaliFormat.formatTaka(basePrice)} / ${targetRow.unit}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.mutedText
+                        )
+                    }
+                    OutlinedTextField(
+                        value = tempRateText,
+                        onValueChange = { tempRateText = it },
+                        label = { Text("এই বিলের জন্য একক দাম (৳)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("pos_bargain_rate_input")
+                    )
+                    if (basePrice > 0.0 && parsedTemp > 0.0 && abs(delta) > 0.005) {
+                        Text(
+                            text = if (delta < 0) {
+                                "মূল দামের চেয়ে ${BengaliFormat.formatTaka(abs(delta))} কম"
+                            } else {
+                                "মূল দামের চেয়ে ${BengaliFormat.formatTaka(delta)} বেশি"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (delta < 0) ext.warning else ext.success
+                        )
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val currentBase = if (parsedTemp > 0.0) parsedTemp else basePrice
+                        val quickOptions = listOf(
+                            "-৳১০" to (currentBase - 10.0),
+                            "-৳২০" to (currentBase - 20.0),
+                            "-৳৫০" to (currentBase - 50.0),
+                            "-৳১০০" to (currentBase - 100.0),
+                            "-৫%" to ((basePrice.takeIf { it > 0 } ?: currentBase) * 0.95),
+                            "-১০%" to ((basePrice.takeIf { it > 0 } ?: currentBase) * 0.90),
+                            "+৳৫০" to (currentBase + 50.0)
+                        )
+                        items(quickOptions) { (label, newPrice) ->
+                            val clamped = newPrice.coerceAtLeast(1.0)
+                            AssistChip(
+                                onClick = { tempRateText = formatEditablePosNum(clamped) },
+                                label = { Text(label) },
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = ext.subtleSurface
+                    ) {
+                        Text(
+                            "শুধু এই বিলের জন্য দাম বদলাবে, পণ্যের মূল দাম পরিবর্তন হবে না।",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.mutedText,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (basePrice > 0.0 && abs(parsedTemp - basePrice) > 0.005) {
+                        TextButton(
+                            onClick = {
+                                cartRows[bIdx] = targetRow.copy(rateText = formatEditablePosNum(basePrice))
+                                bargainingRowIndex = null
+                            },
+                            modifier = Modifier.testTag("pos_bargain_reset_btn")
+                        ) {
+                            Text("মূল দাম ফিরিয়ে আনুন")
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            if (parsedTemp > 0.0) {
+                                cartRows[bIdx] = targetRow.copy(rateText = tempRateText.trim())
+                            }
+                            bargainingRowIndex = null
+                        },
+                        enabled = parsedTemp > 0.0,
+                        modifier = Modifier.testTag("pos_bargain_apply_btn")
+                    ) {
+                        Text("প্রয়োগ করুন")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { bargainingRowIndex = null }) {
+                    Text("বাতিল")
+                }
             }
         )
     }
@@ -965,11 +1446,7 @@ private fun PosCustomerPickerDialog(
     val filtered = remember(customers, query) {
         val q = query.trim()
         if (q.isEmpty()) customers
-        else customers.filter {
-            it.name.contains(q, ignoreCase = true) ||
-                it.phone.contains(q, ignoreCase = true) ||
-                BengaliFormat.toEnglishDigits(it.phone).contains(BengaliFormat.toEnglishDigits(q))
-        }
+        else customers.filter { SmartSearch.matches(q, it.name, it.phone, it.address, it.marketArea) }
     }
 
     AlertDialog(
@@ -1103,10 +1580,7 @@ private fun PosProductPickerDialog(
         val q = query.trim()
         products.filter { prod ->
             val matchesBrand = selectedBrand == null || prod.brand.trim().equals(selectedBrand, ignoreCase = true)
-            val matchesQuery = q.isEmpty() ||
-                prod.name.contains(q, ignoreCase = true) ||
-                prod.category.contains(q, ignoreCase = true) ||
-                prod.brand.contains(q, ignoreCase = true)
+            val matchesQuery = q.isEmpty() || SmartSearch.matches(q, prod.name, prod.category, prod.brand, prod.details, prod.barcode)
             matchesBrand && matchesQuery
         }
     }
@@ -1389,6 +1863,7 @@ fun OrdersScreen(
     onMarkDelivered: (OrderEntity, Boolean) -> Unit
 ) {
     val ext = LocalDragonColors.current
+    val ordersListState = rememberPersistentLazyListState("orders_pending")
     val pendingOrders = remember(orders) { orders.filter { it.status == "PENDING" } }
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingOrder by remember { mutableStateOf<OrderEntity?>(null) }
@@ -1430,6 +1905,7 @@ fun OrdersScreen(
             )
         } else {
             LazyColumn(
+                state = ordersListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -2434,6 +2910,7 @@ private fun OrderEditorDialog(
 
     if (showAddCustomerModal && onAddCustomer != null) {
         AddCustomerModal(
+            existingCustomers = customers,
             onDismiss = { showAddCustomerModal = false },
             onSave = { name, phone, address, opening ->
                 onAddCustomer(name, phone, address, opening) { newId ->
@@ -2504,6 +2981,7 @@ fun DeliveredOrdersScreen(
     onDeleteOrder: (OrderEntity) -> Unit
 ) {
     val ext = LocalDragonColors.current
+    val deliveredListState = rememberPersistentLazyListState("orders_delivered")
     val delivered = remember(orders) { orders.filter { it.status == "DELIVERED" } }
     var detailOrderId by remember { mutableStateOf<Long?>(null) }
     var editingOrder by remember { mutableStateOf<OrderEntity?>(null) }
@@ -2531,6 +3009,7 @@ fun DeliveredOrdersScreen(
             )
         } else {
             LazyColumn(
+                state = deliveredListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -2872,8 +3351,10 @@ fun MonthlyOrdersScreen(
         } else {
             val activeYm = selectedYearMonth ?: availableMonths.first()
             val monthLabel = BengaliFormat.formatMonthYear(activeYm.first, activeYm.second)
+            val monthlyOrdersListState = rememberPersistentLazyListState("monthly_orders_${activeYm.first}_${activeYm.second}")
 
             LazyColumn(
+                state = monthlyOrdersListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)

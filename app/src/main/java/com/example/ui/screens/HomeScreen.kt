@@ -51,6 +51,7 @@ import com.example.data.local.CustomerEntity
 import com.example.data.local.ShopSettings
 import com.example.ui.components.DragonCard
 import com.example.ui.components.SmoothReveal
+import com.example.ui.components.rememberPersistentLazyListState
 import com.example.ui.navigation.Routes
 import com.example.ui.theme.LocalDragonColors
 import com.example.ui.viewmodel.BackupBadgeState
@@ -87,6 +88,7 @@ fun HomeScreen(
     val context = LocalContext.current
 
     var customerFilter by remember { mutableStateOf(0) } // 0=All, 1=Due Only, 2=Highest Due
+    val homeListState = rememberPersistentLazyListState("home_feed")
 
     val filteredCustomers = remember(customers, searchQuery, customerFilter) {
         val q = searchQuery.trim()
@@ -130,6 +132,7 @@ fun HomeScreen(
     }
 
     LazyColumn(
+        state = homeListState,
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
@@ -194,16 +197,6 @@ fun HomeScreen(
                         )
                     }
 
-                    IconButton(
-                        onClick = { onNavigate(Routes.THEME_SETTINGS) },
-                        modifier = Modifier.minimumInteractiveComponentSize().testTag("home_theme_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Palette,
-                            contentDescription = s.themeCustomize,
-                            tint = Color.White
-                        )
-                    }
                     SyncHeaderIconButton(
                         isSyncing = isSyncing,
                         onClick = onSyncClick

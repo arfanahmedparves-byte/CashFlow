@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -42,6 +44,7 @@ import com.example.ui.theme.LocalDragonColors
 import com.example.util.BengaliFormat
 import com.example.util.LocalAppStrings
 import com.example.util.PrintHelper
+import com.example.util.SmartSearch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,9 +65,13 @@ fun CustomersScreen(
     val ext = LocalDragonColors.current
     val s = LocalAppStrings.current
     val context = LocalContext.current
-    var query by remember { mutableStateOf("") }
-    var filterMode by remember { mutableStateOf("ALL") } // ALL, DUE, PAID
-    var sortByDue by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filterMode by rememberSaveable { mutableStateOf("ALL") } // ALL, DUE, PAID, NO_MAP
+    var hideZeroBalance by rememberSaveable { mutableStateOf(false) }
+    var sortByDue by rememberSaveable { mutableStateOf(false) }
+    val customersListState = rememberPersistentLazyListState(
+        key = "customers_${filterMode}_${hideZeroBalance}_${sortByDue}_${if (query.isBlank()) "base" else "search"}"
+    )
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
     var pendingMarketArea by remember { mutableStateOf("") }
@@ -88,23 +95,24 @@ fun CustomersScreen(
             .mapValues { (_, list) -> list.firstOrNull() }
     }
 
-    val filtered = remember(customers, query, filterMode, sortByDue) {
+    val filtered = remember(customers, query, filterMode, hideZeroBalance, sortByDue) {
         val q = query.trim()
         val base = customers.filter { c ->
-            val matchesQuery = q.isEmpty() ||
-                c.name.contains(q, true) ||
-                c.phone.contains(q, true) ||
-                c.marketArea.contains(q, true) ||
-                BengaliFormat.toBengaliDigits(c.phone).contains(q)
+            val matchesQuery = SmartSearch.matches(q, c.name, c.phone, c.address, c.marketArea)
             val matchesFilter = when (filterMode) {
                 "DUE" -> c.currentBalance > 0.005
                 "PAID" -> c.currentBalance <= 0.005
+                "NO_MAP" -> c.locationUrl.isBlank()
                 else -> true
             }
-            matchesQuery && matchesFilter
+            val matchesZeroToggle = !hideZeroBalance || kotlin.math.abs(c.currentBalance) > 0.005
+            matchesQuery && matchesFilter && matchesZeroToggle
         }
         if (sortByDue) base.sortedByDescending { it.currentBalance } else base
     }
+
+    val dueCount = remember(customers) { customers.count { it.currentBalance > 0.005 } }
+    val noMapCount = remember(customers) { customers.count { it.locationUrl.isBlank() } }
 
     val totalDue = remember(filtered) {
         filtered.filter { it.currentBalance > 0.005 }.sumOf { it.currentBalance }
@@ -194,55 +202,145 @@ fun CustomersScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val allCount = BengaliFormat.toBengaliDigits(customers.size)
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = if (filterMode == "ALL") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                        border = if (filterMode == "ALL") null else BorderStroke(1.dp, ext.cardBorder),
-                        modifier = Modifier.clickable { filterMode = "ALL" }
-                    ) {
-                        Text(
-                            text = "${if (s.isEn) "All" else "সব"} ($allCount)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (filterMode == "ALL") Color.White else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                        )
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item {
+                        val allCount = BengaliFormat.toBengaliDigits(customers.size)
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (filterMode == "ALL") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            border = if (filterMode == "ALL") null else BorderStroke(1.dp, ext.cardBorder),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .height(38.dp)
+                                .clickable { filterMode = "ALL" }
+                                .testTag("customers_all_filter_btn")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Text(
+                                    text = "${if (s.isEn) "All" else "সব"} ($allCount)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (filterMode == "ALL") Color.White else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = if (filterMode == "DUE") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                        border = if (filterMode == "DUE") null else BorderStroke(1.dp, ext.cardBorder),
-                        modifier = Modifier.clickable { filterMode = if (filterMode == "DUE") "ALL" else "DUE" }
-                    ) {
-                        Text(
-                            text = "${s.dueLabel} (${BengaliFormat.toBengaliDigits(customers.count { it.currentBalance > 0.005 })})",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (filterMode == "DUE") Color.White else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                        )
+                    item {
+                        val dueCountText = BengaliFormat.toBengaliDigits(dueCount)
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (filterMode == "DUE") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            border = if (filterMode == "DUE") null else BorderStroke(1.dp, ext.cardBorder),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .height(38.dp)
+                                .clickable { filterMode = if (filterMode == "DUE") "ALL" else "DUE" }
+                                .testTag("customers_due_filter_btn")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Text(
+                                    text = "${s.dueLabel} ($dueCountText)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (filterMode == "DUE") Color.White else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        val noMapCountText = BengaliFormat.toBengaliDigits(noMapCount)
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (filterMode == "NO_MAP") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            border = if (filterMode == "NO_MAP") null else BorderStroke(1.dp, ext.cardBorder),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .height(38.dp)
+                                .clickable { filterMode = if (filterMode == "NO_MAP") "ALL" else "NO_MAP" }
+                                .testTag("customers_no_map_filter_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.LocationOff,
+                                    contentDescription = if (s.isEn) "Customers without map location" else "ম্যাপ লোকেশন ছাড়া কাস্টমার",
+                                    tint = if (filterMode == "NO_MAP") Color.White else ext.mutedText,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "${if (s.isEn) "No Map" else "ম্যাপ নেই"} ($noMapCountText)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (filterMode == "NO_MAP") Color.White else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
 
-                // Right-side Report/PDF Icon Button
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, ext.cardBorder),
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clickable {
-                            pdfSaverLauncher.launch("কাস্টমার_তালিকা_রিপোর্ট.pdf")
-                        }
-                        .testTag("customers_pdf_btn")
+                Spacer(Modifier.width(6.dp))
+
+                // Right-side Hide-Zero toggle + Report/PDF Icon Button
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.ListAlt,
-                            contentDescription = "কাস্টমার রিপোর্ট পিডিএফ",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (hideZeroBalance) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                        border = if (hideZeroBalance) null else BorderStroke(1.dp, ext.cardBorder),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(38.dp)
+                            .clickable { hideZeroBalance = !hideZeroBalance }
+                            .testTag("customers_hide_zero_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (hideZeroBalance) Icons.Filled.VisibilityOff else Icons.Outlined.VisibilityOff,
+                                contentDescription = if (s.isEn) "Hide zero balance" else "শূন্য বাকি লুকান",
+                                tint = if (hideZeroBalance) Color.White else ext.mutedText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (s.isEn) "Hide 0" else "০ লুকান",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (hideZeroBalance) Color.White else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clickable {
+                                pdfSaverLauncher.launch("কাস্টমার_তালিকা_রিপোর্ট.pdf")
+                            }
+                            .testTag("customers_pdf_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.ListAlt,
+                                contentDescription = "কাস্টমার রিপোর্ট পিডিএফ",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -375,6 +473,7 @@ fun CustomersScreen(
                         }
                     } else {
                         LazyColumn(
+                            state = customersListState,
                             contentPadding = PaddingValues(bottom = 84.dp)
                         ) {
                             items(filtered, key = { it.id }) { c ->
@@ -627,6 +726,7 @@ fun CustomersScreen(
 
     if (showAddDialog) {
         AddCustomerModal(
+            existingCustomers = customers,
             marketAreaOptions = allMarketNames,
             showMarketAreaField = true,
             onSaveMarketArea = { pendingMarketArea = it },
@@ -684,6 +784,7 @@ fun SuppliersScreen(
     var editingSupplier by remember { mutableStateOf<SupplierEntity?>(null) }
     var selectedSupplierForHistory by remember { mutableStateOf<SupplierEntity?>(null) }
     var supplierToDelete by remember { mutableStateOf<SupplierEntity?>(null) }
+    val suppliersListState = rememberPersistentLazyListState("suppliers_list")
 
     val totalDebo = remember(suppliers) { suppliers.sumOf { it.payableAmount } }
     val totalPabo = remember(suppliers) { suppliers.sumOf { it.receivableAmount } }
@@ -711,6 +812,7 @@ fun SuppliersScreen(
         }
     ) { innerPadding ->
         LazyColumn(
+            state = suppliersListState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)

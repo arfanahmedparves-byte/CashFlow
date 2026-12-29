@@ -538,3 +538,62 @@ test("Staff, Attendance, Advances, Notes & Notifications: owner CRUD succeeds; i
     })
   );
 });
+
+test("Parked Bills: owner CRUD succeeds; negative total and cross-user access denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(10000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("parkedBills").doc("1001").set({
+      label: "করিম স্টোর",
+      customerId: 101,
+      customerName: "করিম স্টোর",
+      customerPhone: "01711000111",
+      itemsJson: "[]",
+      discount: 0,
+      paidAmount: 0,
+      paidEditedManually: false,
+      note: "টাকা আনতে গেছে",
+      totalAmount: 1500,
+      localCreatedAt: 1700000005000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("parkedBills").doc("1002").set({
+      label: "ভুল বিল",
+      customerName: "",
+      customerPhone: "",
+      itemsJson: "[]",
+      discount: 0,
+      paidAmount: 0,
+      paidEditedManually: false,
+      note: "",
+      totalAmount: -10,
+      localCreatedAt: 1700000005000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("parkedBills").doc("1001").get()
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("parkedBills").doc("1001").update({
+      label: "করিম স্টোর (আপডেট)",
+      note: "ফিরে এসেছে",
+      totalAmount: 1650,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("parkedBills").doc("1001").delete()
+  );
+});
+

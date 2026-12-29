@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,10 +44,12 @@ import com.example.data.local.SupplierEntity
 import com.example.ui.components.DragonCard
 import com.example.ui.components.DragonSubTopBar
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.rememberPersistentLazyListState
 import com.example.ui.theme.LocalDragonColors
 import com.example.util.BengaliFormat
 import com.example.util.ImageUtils
 import com.example.util.LocalAppStrings
+import com.example.util.SmartSearch
 import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.roundToLong
@@ -71,9 +74,12 @@ fun ProductsScreen(
 ) {
     val ext = LocalDragonColors.current
     val s = LocalAppStrings.current
-    var query by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf<String?>(null) }
-    var selectedBrand by remember { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedBrand by rememberSaveable { mutableStateOf<String?>(null) }
+    val productsListState = rememberPersistentLazyListState(
+        key = "products_${selectedCategory ?: "ALL"}_${selectedBrand ?: "ALL"}_${if (query.isBlank()) "base" else "search"}"
+    )
     var showEditor by remember { mutableStateOf(false) }
     var managerInitialTab by remember { mutableStateOf<Int?>(null) } // 0=CATEGORY, 1=BRAND, 2=UNIT
 
@@ -106,11 +112,7 @@ fun ProductsScreen(
     val filtered = remember(products, query, selectedCategory, selectedBrand) {
         val q = query.trim()
         products.filter { p ->
-            val matchesQuery = q.isEmpty() ||
-                p.name.contains(q, true) ||
-                p.brand.contains(q, true) ||
-                p.category.contains(q, true) ||
-                p.details.contains(q, true)
+            val matchesQuery = SmartSearch.matches(q, p.name, p.brand, p.category, p.details, p.barcode)
             val matchesCat = selectedCategory == null || p.category == selectedCategory
             val matchesBrand = selectedBrand == null || p.brand == selectedBrand
             matchesQuery && matchesCat && matchesBrand
@@ -335,6 +337,7 @@ fun ProductsScreen(
                 )
             } else {
                 LazyColumn(
+                    state = productsListState,
                     contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 88.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1486,7 +1489,8 @@ fun CatalogScreen(
     onDeleteTag: (id: Long) -> Unit
 ) {
     val ext = LocalDragonColors.current
-    var selectedTab by remember { mutableIntStateOf(0) } // 0=ব্র্যান্ড, 1=ক্যাটাগরি, 2=স্টক ইউনিট
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0=ব্র্যান্ড, 1=ক্যাটাগরি, 2=স্টক ইউনিট
+    val catalogListState = rememberPersistentLazyListState("catalog_tab_$selectedTab")
     var newTagName by remember { mutableStateOf("") }
     var pendingDelete by remember { mutableStateOf<Pair<CatalogTagEntity, Int>?>(null) }
 
@@ -1577,6 +1581,7 @@ fun CatalogScreen(
                 )
             } else {
                 LazyColumn(
+                    state = catalogListState,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {

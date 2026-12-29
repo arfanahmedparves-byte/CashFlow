@@ -203,8 +203,11 @@ class DragonRepository(
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 if (validated) {
+                    val wasOnline = _isNetworkOnline.value
                     _isNetworkOnline.value = true
-                    onNetworkBecameAvailable()
+                    if (!wasOnline) {
+                        onNetworkBecameAvailable()
+                    }
                 } else {
                     refreshOnlineState()
                 }
@@ -222,8 +225,11 @@ class DragonRepository(
                 val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 if (validated) {
+                    val wasOnline = _isNetworkOnline.value
                     _isNetworkOnline.value = true
-                    onNetworkBecameAvailable()
+                    if (!wasOnline) {
+                        onNetworkBecameAvailable()
+                    }
                 } else {
                     refreshOnlineState()
                 }
@@ -245,8 +251,14 @@ class DragonRepository(
         runCatching { connectivityManager?.unregisterNetworkCallback(cb) }
     }
 
+    @Volatile
+    private var lastNetworkTriggeredFlushAt: Long = 0L
+
     private fun onNetworkBecameAvailable() {
         if (!isForegroundDesired) return
+        val now = System.currentTimeMillis()
+        if (now - lastNetworkTriggeredFlushAt < 15_000L) return
+        lastNetworkTriggeredFlushAt = now
         val uid = activeUid ?: return
         val writeScope = cloudWriteScope ?: return
         writeScope.launch {
@@ -284,6 +296,7 @@ class DragonRepository(
         CloudCollections.TRASH_ITEMS -> 23
         CloudCollections.PRODUCT_BUNDLES -> 24
         CloudCollections.MESSAGE_TEMPLATES -> 25
+        CloudCollections.PARKED_BILLS -> 26
         else -> 99
     }
 
@@ -581,6 +594,18 @@ class DragonRepository(
                         docId,
                         FirestoreCloudSync.messageTemplateCreateMap(m),
                         FirestoreCloudSync.messageTemplateUpdateMap(m)
+                    )
+                }
+            }
+            CloudCollections.PARKED_BILLS -> {
+                val b = smartDao.getParkedBillById(docId) ?: return Result.success(Unit)
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        collection,
+                        docId,
+                        FirestoreCloudSync.parkedBillCreateMap(b),
+                        FirestoreCloudSync.parkedBillUpdateMap(b)
                     )
                 }
             }
@@ -945,6 +970,7 @@ class DragonRepository(
             smartDao.clearAllTrash()
             smartDao.clearAllBundles()
             smartDao.clearAllTemplates()
+            smartDao.clearAllParkedBills()
             pendingSyncDao.clearAll()
         }
     }
@@ -1105,6 +1131,9 @@ class DragonRepository(
             .onFailure { allServerSuccess = false }
         cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.MESSAGE_TEMPLATES)
             .onSuccess { reconcileMessageTemplates(it, isFromCache = onlyWhenLocalEmpty) }
+            .onFailure { allServerSuccess = false }
+        cloudSync.fetchSubcollectionFromServer(uid, CloudCollections.PARKED_BILLS)
+            .onSuccess { reconcileParkedBills(it, isFromCache = onlyWhenLocalEmpty) }
             .onFailure { allServerSuccess = false }
 
         if (allServerSuccess) {
@@ -1496,6 +1525,23 @@ class DragonRepository(
                 }
             )
         }
+        for (b in smartDao.getAllParkedBillsOnce()) {
+            if (!refreshOnlineState()) return false
+            if (isPendingDelete(CloudCollections.PARKED_BILLS, b.id)) continue
+            uploadOne(
+                CloudCollections.PARKED_BILLS,
+                b.id,
+                withTimeoutOrNull(15_000L) {
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        CloudCollections.PARKED_BILLS,
+                        b.id,
+                        FirestoreCloudSync.parkedBillCreateMap(b),
+                        FirestoreCloudSync.parkedBillUpdateMap(b)
+                    )
+                }
+            )
+        }
         return allOk
     }
 
@@ -1582,6 +1628,9 @@ class DragonRepository(
         }
         smartDao.getAllTemplatesOnce().forEach {
             cloudSync.createDoc(uid, CloudCollections.MESSAGE_TEMPLATES, it.id, FirestoreCloudSync.messageTemplateCreateMap(it))
+        }
+        smartDao.getAllParkedBillsOnce().forEach {
+            cloudSync.createDoc(uid, CloudCollections.PARKED_BILLS, it.id, FirestoreCloudSync.parkedBillCreateMap(it))
         }
     }
 
@@ -2011,6 +2060,19 @@ class DragonRepository(
         }
     }
 
+    private suspend fun reconcileParkedBills(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
+        val remote = docs.mapNotNull { FirestoreCloudSync.parseParkedBill(it) }
+        val remoteIds = remote.map { it.id }.toSet()
+        db.withTransaction {
+            val protectedIds = getProtectedIds(CloudCollections.PARKED_BILLS)
+            val existing = smartDao.getAllParkedBillsOnce()
+            val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protectedIds }
+            val toUpsert = remote.filter { it.id !in protectedIds }
+            if (toDelete.isNotEmpty()) smartDao.deleteParkedBillsByIds(toDelete)
+            if (toUpsert.isNotEmpty()) smartDao.insertAllParkedBills(toUpsert)
+        }
+    }
+
     suspend fun queueStockAdjustmentUpsertAndFlush(id: Long) {
         queuePendingUpsert(CloudCollections.STOCK_ADJUSTMENTS, id)
         triggerSyncFlush()
@@ -2091,6 +2153,16 @@ class DragonRepository(
 
     suspend fun queueMessageTemplateDeleteAndFlush(id: Long) {
         queuePendingDelete(CloudCollections.MESSAGE_TEMPLATES, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueParkedBillUpsertAndFlush(id: Long) {
+        queuePendingUpsert(CloudCollections.PARKED_BILLS, id)
+        triggerSyncFlush()
+    }
+
+    suspend fun queueParkedBillDeleteAndFlush(id: Long) {
+        queuePendingDelete(CloudCollections.PARKED_BILLS, id)
         triggerSyncFlush()
     }
 

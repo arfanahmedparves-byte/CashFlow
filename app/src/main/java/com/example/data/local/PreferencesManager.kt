@@ -17,10 +17,10 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 object ThemeDefaults {
     const val APP_NAME = "CashFlow"
-    const val PRIMARY_HEX = "#C44D66"
-    const val SECONDARY_HEX = "#D8647C"
-    const val ACCENT_HEX = "#A93750"
-    const val BG_HEX = "#F5EFF1"
+    const val PRIMARY_HEX = "#0F766E"
+    const val SECONDARY_HEX = "#0284C7"
+    const val ACCENT_HEX = "#134E4A"
+    const val BG_HEX = "#F0FDFA"
     const val PHOTO_OPACITY = 0.30f
     const val PHOTO_TARGET = "BOTH"
 }

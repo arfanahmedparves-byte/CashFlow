@@ -32,6 +32,7 @@ import com.example.data.local.StaffSalaryPaymentEntity
 import com.example.ui.components.DragonCard
 import com.example.ui.components.DragonSubTopBar
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.rememberPersistentLazyListState
 import com.example.ui.theme.LocalDragonColors
 import com.example.util.BengaliFormat
 import com.example.util.LocalAppStrings
@@ -79,6 +80,7 @@ fun StaffScreen(
     }
 
     var selectedStaffId by remember { mutableStateOf<Long?>(null) }
+    val staffListState = rememberPersistentLazyListState("staff_${selectedStaffId ?: 0}")
     val selectedStaff = staffList.firstOrNull { it.id == selectedStaffId } ?: staffList.firstOrNull()
 
     val nowCal = remember { Calendar.getInstance() }
@@ -225,6 +227,7 @@ fun StaffScreen(
             )
         } else {
             LazyColumn(
+                state = staffListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)

@@ -54,6 +54,7 @@ import java.util.Calendar
 fun CustomerQuickEntryScreen(
     customer: CustomerEntity?,
     settings: ShopSettings,
+    existingCustomers: List<CustomerEntity> = emptyList(),
     onBack: () -> Unit,
     onOpenAllLedger: () -> Unit,
     onOpenInvoice: (Long) -> Unit,
@@ -282,6 +283,7 @@ fun CustomerQuickEntryScreen(
         var editedLocationUrl by remember(customer) { mutableStateOf(customer.locationUrl) }
         AddCustomerModal(
             existingCustomer = customer,
+            existingCustomers = existingCustomers,
             showLocationUrlField = true,
             onSaveLocationUrl = { editedLocationUrl = it },
             onDismiss = { showEditCustomerModal = false },
@@ -545,6 +547,105 @@ fun QuickLedgerEntryForm(
                     .fillMaxWidth()
                     .testTag("quick_ledger_amount_input")
             )
+        }
+
+        // #111 Live Balance Preview While Typing Entry
+        val parsedAmtPreview = BengaliFormat.parseAmount(amountInput)
+        if (parsedAmtPreview > 0.005) {
+            val isDebitPreview = when (entryType) {
+                LedgerType.SALE, LedgerType.GIVE -> true
+                LedgerType.PAYMENT, LedgerType.RECEIVE, LedgerType.ADVANCE_PAY -> false
+                LedgerType.OPENING_DUE -> isJerDue
+            }
+            val currentBal = customer.currentBalance
+            val baseBal = if (existingEntry != null) {
+                currentBal - (existingEntry.saleAmount - existingEntry.depositAmount)
+            } else {
+                currentBal
+            }
+            val projectedBal = baseBal + (if (isDebitPreview) parsedAmtPreview else -parsedAmtPreview)
+
+            val (curLabel, curColor) = when {
+                currentBal > 0.005 -> "বাকি ${BengaliFormat.formatTaka(currentBal)}" to ext.danger
+                currentBal < -0.005 -> "অগ্রিম ${BengaliFormat.formatTaka(-currentBal)}" to ext.success
+                else -> "পরিশোধিত (৳০)" to ext.success
+            }
+            val (projLabel, projColor, projBg) = when {
+                projectedBal > 0.005 -> Triple(
+                    "বাকি ${BengaliFormat.formatTaka(projectedBal)}",
+                    ext.danger,
+                    ext.dangerBg
+                )
+                projectedBal < -0.005 -> Triple(
+                    "অগ্রিম ${BengaliFormat.formatTaka(-projectedBal)}",
+                    ext.success,
+                    ext.successBg
+                )
+                else -> Triple(
+                    "পরিশোধিত (৳০)",
+                    ext.success,
+                    ext.successBg
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = projBg,
+                border = BorderStroke(1.dp, projColor.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("live_balance_preview_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "বর্তমান",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.mutedText
+                        )
+                        Text(
+                            text = curLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = curColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = projColor,
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .size(20.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Text(
+                            text = "এই এন্ট্রির পর",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.mutedText
+                        )
+                        Text(
+                            text = projLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = projColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
 
         // Description Field

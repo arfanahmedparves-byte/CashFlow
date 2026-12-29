@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -34,6 +35,7 @@ import com.example.data.local.MarketScheduleEntity
 import com.example.data.local.MarketWeekdays
 import com.example.ui.components.DragonCard
 import com.example.ui.components.DragonSubTopBar
+import com.example.ui.components.rememberPersistentLazyListState
 import com.example.ui.theme.LocalDragonColors
 import com.example.util.BengaliFormat
 
@@ -61,9 +63,13 @@ fun MarketScheduleScreen(
     val todayCode = remember { MarketWeekdays.todayCode() }
     val todayFullLabel = remember(todayCode) { MarketWeekdays.fullLabel(todayCode) }
 
-    var searchQuery by remember { mutableStateOf("") }
-    var filterMode by remember { mutableStateOf(MarketFilterMode.ALL) }
-    var selectedDayCode by remember { mutableStateOf<String?>(null) } // null = all days
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var filterModeName by rememberSaveable { mutableStateOf(MarketFilterMode.ALL.name) }
+    val filterMode = MarketFilterMode.entries.firstOrNull { it.name == filterModeName } ?: MarketFilterMode.ALL
+    var selectedDayCode by rememberSaveable { mutableStateOf<String?>(null) } // null = all days
+    val marketListState = rememberPersistentLazyListState(
+        key = "market_${filterMode.name}_${selectedDayCode ?: "ALL"}_${if (searchQuery.isBlank()) "base" else "search"}"
+    )
     var editingItem by remember { mutableStateOf<MarketScheduleEntity?>(null) }
     var showFormDialog by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<MarketScheduleEntity?>(null) }
@@ -155,6 +161,7 @@ fun MarketScheduleScreen(
             )
 
             LazyColumn(
+                state = marketListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 640.dp)
@@ -239,7 +246,7 @@ fun MarketScheduleScreen(
                                     bg = offBg,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
-                                        filterMode = MarketFilterMode.OFF_DAYS
+                                        filterModeName = MarketFilterMode.OFF_DAYS.name
                                         selectedDayCode = todayCode
                                     }
                                 )
@@ -251,7 +258,7 @@ fun MarketScheduleScreen(
                                     bg = haatBg,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
-                                        filterMode = MarketFilterMode.HAAT_DAYS
+                                        filterModeName = MarketFilterMode.HAAT_DAYS.name
                                         selectedDayCode = todayCode
                                     }
                                 )
@@ -301,7 +308,7 @@ fun MarketScheduleScreen(
                             FilterChip(
                                 selected = filterMode == mode,
                                 onClick = {
-                                    filterMode = mode
+                                    filterModeName = mode.name
                                     if (mode == MarketFilterMode.TODAY) {
                                         selectedDayCode = null
                                     }
@@ -413,7 +420,7 @@ fun MarketScheduleScreen(
                                     OutlinedButton(
                                         onClick = {
                                             searchQuery = ""
-                                            filterMode = MarketFilterMode.ALL
+                                            filterModeName = MarketFilterMode.ALL.name
                                             selectedDayCode = null
                                         },
                                         modifier = Modifier.height(48.dp)

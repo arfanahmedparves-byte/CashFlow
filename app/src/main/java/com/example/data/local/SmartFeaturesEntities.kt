@@ -250,3 +250,19 @@ data class MarketScheduleEntity(
     val haatTimeOrNote: String = "",
     val updatedAt: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "parked_bills")
+data class ParkedBillEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val label: String = "",
+    val customerId: Long? = null,
+    val customerName: String = "",
+    val customerPhone: String = "",
+    val itemsJson: String = "[]",
+    val discount: Double = 0.0,
+    val paidAmount: Double = 0.0,
+    val paidEditedManually: Boolean = false,
+    val note: String = "",
+    val totalAmount: Double = 0.0,
+    val createdAt: Long = System.currentTimeMillis()
+)
