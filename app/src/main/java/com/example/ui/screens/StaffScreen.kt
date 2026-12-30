@@ -64,21 +64,6 @@ fun StaffScreen(
         onEnsureAutoAttendance()
     }
 
-    LaunchedEffect(Unit) {
-        onEnsureAutoAttendance()
-        val now = Calendar.getInstance()
-        if (now.get(Calendar.HOUR_OF_DAY) < 12) {
-            val noon = Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, 12)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 2)
-                set(Calendar.MILLISECOND, 0)
-            }
-            delay((noon.timeInMillis - now.timeInMillis).coerceAtLeast(1_000L))
-            onEnsureAutoAttendance()
-        }
-    }
-
     var selectedStaffId by remember { mutableStateOf<Long?>(null) }
     val staffListState = rememberPersistentLazyListState("staff_${selectedStaffId ?: 0}")
     val selectedStaff = staffList.firstOrNull { it.id == selectedStaffId } ?: staffList.firstOrNull()

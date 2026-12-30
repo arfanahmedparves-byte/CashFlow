@@ -300,10 +300,10 @@ object LocationCodeHelper {
             )
         }
 
-        // If we have a very fresh & accurate fix (< 30 seconds old, < 35m accuracy), use immediately
+        // If we have a fresh & accurate fix (< 60 seconds old, < 60m accuracy), use immediately to save GPS battery
         if (bestLastKnown != null &&
-            (System.currentTimeMillis() - bestLastKnown.time) < 30_000L &&
-            bestLastKnown.accuracy in 0.1f..35f
+            (System.currentTimeMillis() - bestLastKnown.time) < 60_000L &&
+            bestLastKnown.accuracy in 0.1f..60f
         ) {
             emitLocation(bestLastKnown)
             return
@@ -326,7 +326,7 @@ object LocationCodeHelper {
                     }
                 }
             }
-            handler.postDelayed(timeoutRunnable, 12_000L)
+            handler.postDelayed(timeoutRunnable, 9_000L)
             try {
                 lm.getCurrentLocation(
                     primaryProvider,
@@ -374,7 +374,7 @@ object LocationCodeHelper {
                     if (bestLastKnown != null) emitLocation(bestLastKnown)
                     else onError("লোকেশন পাওয়া যায়নি। খোলা জায়গায় দাঁড়িয়ে আবার চেষ্টা করুন")
                 }
-            }, 12_000L)
+            }, 9_000L)
             try {
                 @Suppress("DEPRECATION")
                 lm.requestSingleUpdate(primaryProvider, listener, Looper.getMainLooper())

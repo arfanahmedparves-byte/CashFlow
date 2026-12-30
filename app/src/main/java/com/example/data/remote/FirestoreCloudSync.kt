@@ -129,6 +129,17 @@ class FirestoreCloudSync(
 
     private val knownDocIds = ConcurrentHashMap<String, MutableSet<String>>()
 
+    @Volatile
+    private var isNetworkEnabled: Boolean = true
+
+    fun setNetworkEnabled(enabled: Boolean) {
+        if (isNetworkEnabled == enabled) return
+        isNetworkEnabled = enabled
+        runCatching {
+            if (enabled) db.enableNetwork() else db.disableNetwork()
+        }
+    }
+
     fun clearSessionCache() {
         knownDocIds.clear()
     }

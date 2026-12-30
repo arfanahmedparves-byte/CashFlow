@@ -38,18 +38,34 @@ class DragonSummaryWidgetProvider : AppWidgetProvider() {
             todayCollection: Double,
             totalDue: Double
         ) {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit()
-                .putString(KEY_SHOP_NAME, shopName.ifBlank { "CashFlow" })
-                .putString(KEY_TODAY_SALES, BengaliFormat.formatTaka(todaySales))
-                .putString(KEY_TODAY_COLLECTION, BengaliFormat.formatTaka(todayCollection))
-                .putString(KEY_TOTAL_DUE, BengaliFormat.formatTaka(totalDue))
-                .putString(KEY_UPDATED_AT, BengaliFormat.formatTime(System.currentTimeMillis()))
-                .apply()
-
             val manager = AppWidgetManager.getInstance(context)
             val component = ComponentName(context, DragonSummaryWidgetProvider::class.java)
             val ids = manager.getAppWidgetIds(component)
+            if (ids.isEmpty()) return
+
+            val formattedShop = shopName.ifBlank { "CashFlow" }
+            val formattedSales = BengaliFormat.formatTaka(todaySales)
+            val formattedCollection = BengaliFormat.formatTaka(todayCollection)
+            val formattedDue = BengaliFormat.formatTaka(totalDue)
+
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (
+                prefs.getString(KEY_SHOP_NAME, null) == formattedShop &&
+                prefs.getString(KEY_TODAY_SALES, null) == formattedSales &&
+                prefs.getString(KEY_TODAY_COLLECTION, null) == formattedCollection &&
+                prefs.getString(KEY_TOTAL_DUE, null) == formattedDue
+            ) {
+                return
+            }
+
+            prefs.edit()
+                .putString(KEY_SHOP_NAME, formattedShop)
+                .putString(KEY_TODAY_SALES, formattedSales)
+                .putString(KEY_TODAY_COLLECTION, formattedCollection)
+                .putString(KEY_TOTAL_DUE, formattedDue)
+                .putString(KEY_UPDATED_AT, BengaliFormat.formatTime(System.currentTimeMillis()))
+                .apply()
+
             for (id in ids) {
                 updateWidget(context, manager, id)
             }

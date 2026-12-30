@@ -32,9 +32,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -583,19 +583,19 @@ private fun SyncHeaderIconButton(
     isSyncing: Boolean,
     onClick: () -> Unit
 ) {
-    val angle = if (isSyncing) {
+    val angleState: State<Float>? = if (isSyncing) {
         val infiniteTransition = rememberInfiniteTransition(label = "sync_spin")
         infiniteTransition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
-                animation = tween(900, easing = LinearEasing),
+                animation = tween(1400, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
             label = "sync_angle"
-        ).value
+        )
     } else {
-        0f
+        null
     }
     IconButton(
         onClick = onClick,
@@ -605,7 +605,11 @@ private fun SyncHeaderIconButton(
             imageVector = Icons.Filled.Sync,
             contentDescription = "সিঙ্ক / রিফ্রেশ",
             tint = Color.White,
-            modifier = if (isSyncing) Modifier.rotate(angle) else Modifier
+            modifier = if (angleState != null) {
+                Modifier.graphicsLayer { rotationZ = angleState.value }
+            } else {
+                Modifier
+            }
         )
     }
 }

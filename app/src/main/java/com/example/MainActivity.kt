@@ -1150,7 +1150,13 @@ private fun MainAppShell(
         )
     }
 
-    val allCustomersForPrompt by vm.customers.collectAsStateWithLifecycle()
+    val postCallCustomerId by vm.pendingPostCallCustomerId.collectAsStateWithLifecycle()
+    val needCustomerListForPrompt = showNewPartyModal || postCallCustomerId != null || postCallDatePickerCustomerId != null
+    val allCustomersForPrompt = if (needCustomerListForPrompt) {
+        vm.customers.collectAsStateWithLifecycle().value
+    } else {
+        emptyList()
+    }
 
     if (showNewPartyModal) {
         var newPartyLocationUrl by remember { mutableStateOf("") }
@@ -1166,7 +1172,6 @@ private fun MainAppShell(
         )
     }
 
-    val postCallCustomerId by vm.pendingPostCallCustomerId.collectAsStateWithLifecycle()
     val postCallCustomer = remember(postCallCustomerId, allCustomersForPrompt) {
         postCallCustomerId?.let { id -> allCustomersForPrompt.firstOrNull { it.id == id } }
     }

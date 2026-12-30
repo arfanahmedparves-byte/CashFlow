@@ -71,6 +71,7 @@ class DragonViewModel(
 ) : ViewModel() {
 
     val settings: StateFlow<ShopSettings> = repository.settings
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ShopSettings())
 
     val customers: StateFlow<List<CustomerEntity>> = repository.customers
@@ -125,6 +126,7 @@ class DragonViewModel(
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
     val pendingSyncCount: StateFlow<Int> = repository.pendingSyncCount
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val isNetworkOnline: StateFlow<Boolean> = repository.isNetworkOnline
@@ -164,8 +166,7 @@ class DragonViewModel(
         allLedgerEntries,
         suppliers,
         orders,
-        notifications,
-        products
+        notifications
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val custList = values[0] as List<CustomerEntity>
@@ -179,17 +180,6 @@ class DragonViewModel(
         val orderList = values[4] as List<OrderEntity>
         @Suppress("UNCHECKED_CAST")
         val notifList = values[5] as List<AppNotificationEntity>
-        @Suppress("UNCHECKED_CAST")
-        val prodList = values[6] as List<ProductEntity>
-
-        val creditSales = saleList.filter { it.dueAmount > 0.005 }.sumOf { it.grandTotal }
-        val cashSales = saleList.filter { it.dueAmount <= 0.005 }.sumOf { it.grandTotal }
-        val collections = ledgerList.sumOf { it.depositAmount }
-
-        val customerReceivable = custList.filter { it.currentBalance > 0.005 }.sumOf { it.currentBalance }
-        val customerAdvancePayable = custList.filter { it.currentBalance < -0.005 }.sumOf { -it.currentBalance }
-        val supplierReceivable = supList.sumOf { it.receivableAmount }
-        val supplierPayable = supList.sumOf { it.payableAmount }
 
         val startOfToday = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0)
@@ -197,11 +187,64 @@ class DragonViewModel(
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
-        val todaySales = saleList.filter { it.timestamp >= startOfToday }
-        val todayCollections = ledgerList.filter { it.timestamp >= startOfToday && it.depositAmount > 0.005 }
-        val topDueCustomer = custList
-            .filter { it.currentBalance > 0.005 }
-            .maxByOrNull { it.currentBalance }
+
+        var creditSales = 0.0
+        var cashSales = 0.0
+        var todaySalesTotal = 0.0
+        var todaySalesCount = 0
+        for (sale in saleList) {
+            if (sale.dueAmount > 0.005) creditSales += sale.grandTotal else cashSales += sale.grandTotal
+            if (sale.timestamp >= startOfToday) {
+                todaySalesTotal += sale.grandTotal
+                todaySalesCount++
+            }
+        }
+
+        var collections = 0.0
+        var todayCollectionTotal = 0.0
+        for (entry in ledgerList) {
+            val dep = entry.depositAmount
+            collections += dep
+            if (entry.timestamp >= startOfToday && dep > 0.005) {
+                todayCollectionTotal += dep
+            }
+        }
+
+        var customerReceivable = 0.0
+        var customerAdvancePayable = 0.0
+        var topDueCustomer: CustomerEntity? = null
+        for (c in custList) {
+            val bal = c.currentBalance
+            if (bal > 0.005) {
+                customerReceivable += bal
+                if (topDueCustomer == null || bal > topDueCustomer.currentBalance) {
+                    topDueCustomer = c
+                }
+            } else if (bal < -0.005) {
+                customerAdvancePayable += -bal
+            }
+        }
+
+        var supplierReceivable = 0.0
+        var supplierPayable = 0.0
+        for (sup in supList) {
+            supplierReceivable += sup.receivableAmount
+            supplierPayable += sup.payableAmount
+        }
+
+        var pendingOrdersCount = 0
+        var deliveredOrdersCount = 0
+        for (o in orderList) {
+            when (o.status) {
+                "PENDING" -> pendingOrdersCount++
+                "DELIVERED" -> deliveredOrdersCount++
+            }
+        }
+
+        var unreadNotificationsCount = 0
+        for (n in notifList) {
+            if (!n.isRead) unreadNotificationsCount++
+        }
 
         DashboardSummary(
             customerCount = custList.size,
@@ -210,18 +253,19 @@ class DragonViewModel(
             totalCollections = collections,
             totalPayable = supplierPayable + customerAdvancePayable,
             totalReceivable = customerReceivable + supplierReceivable,
-            pendingOrdersCount = orderList.count { it.status == "PENDING" },
-            deliveredOrdersCount = orderList.count { it.status == "DELIVERED" },
-            unreadNotificationsCount = notifList.count { !it.isRead },
+            pendingOrdersCount = pendingOrdersCount,
+            deliveredOrdersCount = deliveredOrdersCount,
+            unreadNotificationsCount = unreadNotificationsCount,
             lowStockCount = 0,
-            todaySalesTotal = todaySales.sumOf { it.grandTotal },
-            todaySalesCount = todaySales.size,
-            todayCollectionTotal = todayCollections.sumOf { it.depositAmount },
+            todaySalesTotal = todaySalesTotal,
+            todaySalesCount = todaySalesCount,
+            todayCollectionTotal = todayCollectionTotal,
             topDueCustomerId = topDueCustomer?.id,
             topDueCustomerName = topDueCustomer?.name.orEmpty(),
             topDueCustomerAmount = topDueCustomer?.currentBalance ?: 0.0
         )
-    }.flowOn(Dispatchers.Default)
+    }.distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardSummary())
 
     init {

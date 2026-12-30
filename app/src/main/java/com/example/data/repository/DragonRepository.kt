@@ -356,6 +356,9 @@ class DragonRepository(
             if (uploadedCount > 0) {
                 prefs.updateLastSync(System.currentTimeMillis())
             }
+            if (!isForegroundDesired) {
+                cloudSync.setNetworkEnabled(false)
+            }
             allSucceeded
         }
     }
@@ -647,6 +650,7 @@ class DragonRepository(
     suspend fun resumeCloudSync(user: FirebaseUser, scope: CoroutineScope) {
         syncLifecycleMutex.withLock {
             isForegroundDesired = true
+            cloudSync.setNetworkEnabled(true)
             val uid = user.uid
             if (activeUid == uid && initialSyncCompletedUid == uid && writeParentJob?.isActive == true) {
                 registerNetworkCallbackLocked()
@@ -672,10 +676,14 @@ class DragonRepository(
         unregisterNetworkCallbackLocked()
         listenersJob?.cancel()
         listenersJob = null
+        if (!flushMutex.isLocked) {
+            cloudSync.setNetworkEnabled(false)
+        }
     }
 
     private suspend fun startCloudSyncForUserLocked(user: FirebaseUser, scope: CoroutineScope) {
         val uid = user.uid
+        cloudSync.setNetworkEnabled(true)
         if (activeUid == uid && initialSyncCompletedUid == uid && writeParentJob?.isActive == true) {
             registerNetworkCallbackLocked()
             if (refreshOnlineState()) {

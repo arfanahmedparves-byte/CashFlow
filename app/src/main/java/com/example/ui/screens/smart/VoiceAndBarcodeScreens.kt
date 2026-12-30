@@ -342,8 +342,13 @@ fun BarcodeScannerScreen(
                     ) {
                         val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
                         val scanner = remember { BarcodeScanning.getClient() }
+                        val pauseAnalysis by rememberUpdatedState(scannedCode.isNotBlank() || showAssignDialog)
+                        val lastAnalyzedAt = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+                        var boundCameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
                         DisposableEffect(Unit) {
                             onDispose {
+                                runCatching { boundCameraProvider?.unbindAll() }
+                                boundCameraProvider = null
                                 scanner.close()
                                 cameraExecutor.shutdown()
                             }
@@ -359,6 +364,7 @@ fun BarcodeScannerScreen(
                                 val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                                 cameraProviderFuture.addListener({
                                     val cameraProvider = cameraProviderFuture.get()
+                                    boundCameraProvider = cameraProvider
                                     val preview = Preview.Builder().build().also {
                                         it.surfaceProvider = previewView.surfaceProvider
                                     }
@@ -366,8 +372,14 @@ fun BarcodeScannerScreen(
                                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                         .build()
                                     analysis.setAnalyzer(cameraExecutor) { imageProxy ->
+                                        val now = android.os.SystemClock.elapsedRealtime()
+                                        if (pauseAnalysis || now - lastAnalyzedAt.get() < 350L) {
+                                            imageProxy.close()
+                                            return@setAnalyzer
+                                        }
                                         val mediaImage = imageProxy.image
                                         if (mediaImage != null) {
+                                            lastAnalyzedAt.set(now)
                                             val img = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
                                             scanner.process(img)
                                                 .addOnSuccessListener { barcodes ->
