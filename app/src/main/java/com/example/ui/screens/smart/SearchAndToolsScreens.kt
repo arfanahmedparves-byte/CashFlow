@@ -376,7 +376,7 @@ fun RemindersScreen(
     val dueCheques = remember(cheques, now) {
         cheques.filter { it.status == ChequeStatus.PENDING && it.dueDateMillis <= now + 3 * dayMs }
     }
-    val lowStock = remember(products) { products.filter { it.stock <= 5.0 } }
+    val lowStock = emptyList<com.example.data.local.ProductEntity>()
 
     val customersByArea = remember(customers) {
         customers

@@ -279,12 +279,27 @@ class SmartFeaturesRepository(
             val obj = JSONObject(item.payloadJson)
             when (item.entityType) {
                 TrashEntityType.CUSTOMER -> {
-                    dragonRepo.addCustomer(
+                    val custId = dragonRepo.addCustomer(
                         name = obj.optString("name", item.displayTitle),
                         phone = obj.optString("phone", ""),
                         address = obj.optString("address", ""),
-                        openingBalance = obj.optDouble("currentBalance", 0.0)
+                        openingBalance = obj.optDouble("currentBalance", 0.0),
+                        marketArea = obj.optString("marketArea", ""),
+                        locationUrl = obj.optString("locationUrl", "")
                     )
+                    val creditLimit = obj.optDouble("creditLimit", 0.0)
+                    val promised = if (obj.has("promisedPayDateMillis")) obj.optLong("promisedPayDateMillis") else null
+                    if (creditLimit > 0.0 || promised != null) {
+                        val created = customerDao.getById(custId)
+                        if (created != null) {
+                            dragonRepo.updateCustomer(
+                                created.copy(
+                                    creditLimit = creditLimit.coerceAtLeast(0.0),
+                                    promisedPayDateMillis = promised
+                                )
+                            )
+                        }
+                    }
                 }
                 TrashEntityType.PRODUCT -> {
                     dragonRepo.saveProduct(
@@ -298,6 +313,7 @@ class SmartFeaturesRepository(
                             wholesalePrice = obj.optDouble("wholesalePrice", 0.0),
                             stock = obj.optDouble("stock", 0.0),
                             details = obj.optString("details", ""),
+                            barcode = obj.optString("barcode", ""),
                             photoPath = obj.optString("photoPath", "")
                         )
                     )

@@ -501,8 +501,6 @@ fun PosSaleScreen(
 
                             // Editable Cart Rows
                             cartRows.forEachIndexed { idx, row ->
-                                val liveProd = products.firstOrNull { it.id == row.productId }
-                                val overStock = liveProd != null && row.qty > liveProd.stock
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -539,14 +537,6 @@ fun PosSaleScreen(
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (overStock) {
-                                            Text(
-                                                text = "স্টক: ${BengaliFormat.formatNumber(liveProd!!.stock)}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontSize = 10.sp,
-                                                color = ext.warning
-                                            )
-                                        }
                                     }
 
                                     Column(
@@ -1686,7 +1676,7 @@ private fun PosProductPickerDialog(
                                             )
                                         }
                                         Text(
-                                            "বিক্রয়মূল্য: ${BengaliFormat.formatTaka(prod.sellingPrice)} • স্টক: ${BengaliFormat.formatNumber(prod.stock)} ${prod.stockUnit}",
+                                            "বিক্রয়মূল্য: ${BengaliFormat.formatTaka(prod.sellingPrice)} / ${prod.stockUnit}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = ext.mutedText
                                         )
@@ -1747,9 +1737,9 @@ private fun PosManualPriceQtyDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        "স্টক: ${BengaliFormat.formatNumber(product.stock)} ${product.stockUnit}",
+                        "একক: ${product.stockUnit} • আনলিমিটেড",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (product.stock <= 0.0) ext.warning else ext.mutedText
+                        color = ext.success
                     )
                     if (product.sellingPrice > 0.0) {
                         Text(
@@ -2746,7 +2736,7 @@ private fun OrderEditorDialog(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            "${BengaliFormat.formatTaka(prod.sellingPrice)} • স্টক: ${BengaliFormat.formatNumber(prod.stock)} ${prod.stockUnit}",
+                                            "${BengaliFormat.formatTaka(prod.sellingPrice)} / ${prod.stockUnit}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = ext.mutedText
                                         )

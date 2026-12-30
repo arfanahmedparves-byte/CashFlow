@@ -320,13 +320,8 @@ class DragonRepository(
                 val outcome: Result<Unit>? = when {
                     op.collection == CloudCollections.USER_PROFILE -> {
                         val currentSettings = prefs.getCurrentSettings()
-                        val themePhotoData: String? = if (currentSettings.themePhotoPath.isNullOrBlank()) {
-                            ""
-                        } else {
-                            ImageUtils.encodeThemePhotoToBase64(currentSettings.themePhotoPath).takeIf { it.isNotBlank() }
-                        }
                         withTimeoutOrNull(15_000L) {
-                            cloudSync.updateUserProfileAllSettings(uid, currentSettings, themePhotoData)
+                            cloudSync.updateUserProfileAllSettings(uid, currentSettings)
                         }
                     }
                     op.operation == SyncOpType.DELETE -> {
@@ -375,15 +370,13 @@ class DragonRepository(
             }
             CloudCollections.LEDGER_ENTRIES -> {
                 val e = ledgerDao.getById(docId) ?: return Result.success(Unit)
-                val photoData = e.photoPath?.takeIf { it.isNotBlank() }
-                    ?.let { ImageUtils.encodeReceiptPhotoToBase64(it) }.orEmpty()
                 withTimeoutOrNull(15_000L) {
                     cloudSync.updateOrCreateDoc(
                         uid,
                         collection,
                         docId,
-                        FirestoreCloudSync.ledgerEntryCreateMap(e, photoData),
-                        FirestoreCloudSync.ledgerEntryUpdateMap(e, photoData)
+                        FirestoreCloudSync.ledgerEntryCreateMap(e),
+                        FirestoreCloudSync.ledgerEntryUpdateMap(e)
                     )
                 }
             }
@@ -396,15 +389,17 @@ class DragonRepository(
             CloudCollections.SUPPLIER_TRANSACTIONS -> {
                 val tx = supplierDao.getTransactionById(docId) ?: return Result.success(Unit)
                 withTimeoutOrNull(15_000L) {
-                    cloudSync.updateOrCreateDoc(uid, collection, docId, FirestoreCloudSync.supplierTxCreateMap(tx), FirestoreCloudSync.supplierTxCreateMap(tx))
+                    cloudSync.updateOrCreateDoc(
+                        uid,
+                        collection,
+                        docId,
+                        FirestoreCloudSync.supplierTxCreateMap(tx),
+                        FirestoreCloudSync.supplierTxUpdateMap(tx)
+                    )
                 }
             }
             CloudCollections.PRODUCTS -> {
-                val raw = productDao.getById(docId) ?: return Result.success(Unit)
-                val prod = if (raw.photoPath.isNotBlank() && raw.photoData.isBlank()) {
-                    val encoded = ImageUtils.encodeProductPhotoToBase64(raw.photoPath)
-                    if (encoded.isNotBlank()) raw.copy(photoData = encoded).also { productDao.update(it) } else raw
-                } else raw
+                val prod = productDao.getById(docId) ?: return Result.success(Unit)
                 withTimeoutOrNull(15_000L) {
                     cloudSync.updateOrCreateDoc(uid, collection, docId, FirestoreCloudSync.productCreateMap(prod), FirestoreCloudSync.productUpdateMap(prod))
                 }
@@ -485,7 +480,7 @@ class DragonRepository(
                         collection,
                         docId,
                         FirestoreCloudSync.notificationCreateMap(n),
-                        if (n.isRead) FirestoreCloudSync.notificationReadUpdateMap() else FirestoreCloudSync.notificationCreateMap(n)
+                        FirestoreCloudSync.notificationReadUpdateMap(n.isRead)
                     )
                 }
             }
@@ -628,6 +623,7 @@ class DragonRepository(
             staffDao.getAllAdvancesOnce().isEmpty() &&
             staffDao.getAllSalaryPaymentsOnce().isEmpty() &&
             noteDao.getAllNotesOnce().isEmpty() &&
+            noteDao.getAllNotificationsOnce().isEmpty() &&
             smartDao.getAllMarketSchedulesOnce().isEmpty() &&
             smartDao.getAllCashClosingsOnce().isEmpty() &&
             smartDao.getAllStockAdjustmentsOnce().isEmpty() &&
@@ -637,7 +633,8 @@ class DragonRepository(
             smartDao.getAllChequeInstallmentsOnce().isEmpty() &&
             smartDao.getAllTrashItemsOnce().isEmpty() &&
             smartDao.getAllBundlesOnce().isEmpty() &&
-            smartDao.getAllTemplatesOnce().isEmpty()
+            smartDao.getAllTemplatesOnce().isEmpty() &&
+            smartDao.getAllParkedBillsOnce().isEmpty()
     }
 
     suspend fun startCloudSyncForUser(user: FirebaseUser, scope: CoroutineScope) {
@@ -761,10 +758,6 @@ class DragonRepository(
                 .catch { error -> logStreamError("profile", error) }
                 .collect { profile ->
                     if (profile != null && pendingSyncDao.getOp(CloudCollections.USER_PROFILE, 0L) == null) {
-                        val restoredThemePath = if (profile.themePhotoData.isNotBlank()) {
-                            ImageUtils.restoreThemePhotoFromBase64(appContext, profile.themePhotoData)
-                                .takeIf { it.isNotBlank() }
-                        } else null
                         prefs.applyAllCloudSettings(
                             shopName = profile.shopName,
                             shopPhone = profile.shopPhone,
@@ -783,7 +776,7 @@ class DragonRepository(
                             reminderNotificationsEnabled = profile.reminderNotificationsEnabled,
                             pinnedProductIdsCsv = profile.pinnedProductIdsCsv,
                             customModuleOrderCsv = profile.customModuleOrderCsv,
-                            restoredThemePhotoPath = restoredThemePath
+                            restoredThemePhotoPath = null
                         )
                     }
                 }
@@ -1024,10 +1017,6 @@ class DragonRepository(
             pendingSyncDao.getOp(CloudCollections.USER_PROFILE, 0L) == null
         ) {
             val p = profileOutcome.profile
-            val restoredThemePath = if (p.themePhotoData.isNotBlank()) {
-                ImageUtils.restoreThemePhotoFromBase64(appContext, p.themePhotoData)
-                    .takeIf { it.isNotBlank() }
-            } else null
             prefs.applyAllCloudSettings(
                 shopName = p.shopName,
                 shopPhone = p.shopPhone,
@@ -1046,7 +1035,7 @@ class DragonRepository(
                 reminderNotificationsEnabled = p.reminderNotificationsEnabled,
                 pinnedProductIdsCsv = p.pinnedProductIdsCsv,
                 customModuleOrderCsv = p.customModuleOrderCsv,
-                restoredThemePhotoPath = restoredThemePath
+                restoredThemePhotoPath = null
             )
         }
 
@@ -1159,15 +1148,10 @@ class DragonRepository(
         }
 
         val currentSettings = prefs.getCurrentSettings()
-        val themePhotoData: String? = if (currentSettings.themePhotoPath.isNullOrBlank()) {
-            ""
-        } else {
-            ImageUtils.encodeThemePhotoToBase64(currentSettings.themePhotoPath).takeIf { it.isNotBlank() }
-        }
         uploadOne(
             CloudCollections.USER_PROFILE,
             0L,
-            withTimeoutOrNull(15_000L) { cloudSync.updateUserProfileAllSettings(uid, currentSettings, themePhotoData) }
+            withTimeoutOrNull(15_000L) { cloudSync.updateUserProfileAllSettings(uid, currentSettings) }
         )
 
         val pendingDeletesByCollection = pendingSyncDao.getAllOnce()
@@ -1192,8 +1176,6 @@ class DragonRepository(
         for (l in ledgerDao.getAllOnce()) {
             if (!refreshOnlineState()) return false
             if (isPendingDelete(CloudCollections.LEDGER_ENTRIES, l.id)) continue
-            val photoData = l.photoPath?.takeIf { it.isNotBlank() }
-                ?.let { ImageUtils.encodeReceiptPhotoToBase64(it) }.orEmpty()
             uploadOne(
                 CloudCollections.LEDGER_ENTRIES,
                 l.id,
@@ -1202,8 +1184,8 @@ class DragonRepository(
                         uid,
                         CloudCollections.LEDGER_ENTRIES,
                         l.id,
-                        FirestoreCloudSync.ledgerEntryCreateMap(l, photoData),
-                        FirestoreCloudSync.ledgerEntryUpdateMap(l, photoData)
+                        FirestoreCloudSync.ledgerEntryCreateMap(l),
+                        FirestoreCloudSync.ledgerEntryUpdateMap(l)
                     )
                 }
             )
@@ -1231,17 +1213,11 @@ class DragonRepository(
         for (prod in productDao.getAllOnce()) {
             if (!refreshOnlineState()) return false
             if (isPendingDelete(CloudCollections.PRODUCTS, prod.id)) continue
-            val withPhotoData = if (prod.photoPath.isNotBlank() && prod.photoData.isBlank()) {
-                val encoded = ImageUtils.encodeProductPhotoToBase64(prod.photoPath)
-                if (encoded.isNotBlank()) prod.copy(photoData = encoded).also { productDao.update(it) } else prod
-            } else {
-                prod
-            }
             uploadOne(
                 CloudCollections.PRODUCTS,
-                withPhotoData.id,
+                prod.id,
                 withTimeoutOrNull(15_000L) {
-                    cloudSync.updateOrCreateDoc(uid, CloudCollections.PRODUCTS, withPhotoData.id, FirestoreCloudSync.productCreateMap(withPhotoData), FirestoreCloudSync.productUpdateMap(withPhotoData))
+                    cloudSync.updateOrCreateDoc(uid, CloudCollections.PRODUCTS, prod.id, FirestoreCloudSync.productCreateMap(prod), FirestoreCloudSync.productUpdateMap(prod))
                 }
             )
         }
@@ -1352,7 +1328,7 @@ class DragonRepository(
                         CloudCollections.NOTIFICATIONS,
                         n.id,
                         FirestoreCloudSync.notificationCreateMap(n),
-                        if (n.isRead) FirestoreCloudSync.notificationReadUpdateMap() else FirestoreCloudSync.notificationCreateMap(n)
+                        FirestoreCloudSync.notificationReadUpdateMap(n.isRead)
                     )
                 }
             )
@@ -1550,9 +1526,7 @@ class DragonRepository(
             cloudSync.createDoc(uid, CloudCollections.CUSTOMERS, it.id, FirestoreCloudSync.customerCreateMap(it))
         }
         ledgerDao.getAllOnce().forEach {
-            val photoData = it.photoPath?.takeIf { p -> p.isNotBlank() }
-                ?.let { p -> ImageUtils.encodeReceiptPhotoToBase64(p) }.orEmpty()
-            cloudSync.createDoc(uid, CloudCollections.LEDGER_ENTRIES, it.id, FirestoreCloudSync.ledgerEntryCreateMap(it, photoData))
+            cloudSync.createDoc(uid, CloudCollections.LEDGER_ENTRIES, it.id, FirestoreCloudSync.ledgerEntryCreateMap(it))
         }
         supplierDao.getAllOnce().forEach {
             cloudSync.createDoc(uid, CloudCollections.SUPPLIERS, it.id, FirestoreCloudSync.supplierCreateMap(it))
@@ -1561,13 +1535,7 @@ class DragonRepository(
             cloudSync.createDoc(uid, CloudCollections.SUPPLIER_TRANSACTIONS, it.id, FirestoreCloudSync.supplierTxCreateMap(it))
         }
         productDao.getAllOnce().forEach { prod ->
-            val withPhotoData = if (prod.photoPath.isNotBlank() && prod.photoData.isBlank()) {
-                val encoded = ImageUtils.encodeProductPhotoToBase64(prod.photoPath)
-                if (encoded.isNotBlank()) prod.copy(photoData = encoded).also { productDao.update(it) } else prod
-            } else {
-                prod
-            }
-            cloudSync.createDoc(uid, CloudCollections.PRODUCTS, withPhotoData.id, FirestoreCloudSync.productCreateMap(withPhotoData))
+            cloudSync.createDoc(uid, CloudCollections.PRODUCTS, prod.id, FirestoreCloudSync.productCreateMap(prod))
         }
         productDao.getAllTagsOnce().forEach {
             cloudSync.createDoc(uid, CloudCollections.CATALOG_TAGS, it.id, FirestoreCloudSync.catalogTagCreateMap(it))
@@ -1655,47 +1623,21 @@ class DragonRepository(
     private suspend fun reconcileLedgerEntries(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         val existing = ledgerDao.getAllOnce()
         val existingById = existing.associateBy { it.id }
-        val docPhotoDataById = docs.mapNotNull { doc ->
-            val id = doc.id.toLongOrNull() ?: return@mapNotNull null
-            id to doc.getString("photoData").orEmpty()
-        }.toMap()
 
         val remote = docs.mapNotNull { doc ->
             val id = doc.id.toLongOrNull() ?: return@mapNotNull null
             val localPath = existingById[id]?.photoPath
-            val localFileExists = !localPath.isNullOrBlank() && java.io.File(localPath).exists()
-            val cloudPhotoData = docPhotoDataById[id].orEmpty()
-            val resolvedPhotoPath = when {
-                cloudPhotoData.isNotBlank() && localFileExists -> localPath
-                cloudPhotoData.isNotBlank() -> ImageUtils.restoreReceiptPhotoFromBase64(appContext, id, cloudPhotoData)
-                    .takeIf { it.isNotBlank() } ?: localPath
-                else -> localPath
-            }
-            FirestoreCloudSync.parseLedgerEntry(doc, resolvedPhotoPath)
+            FirestoreCloudSync.parseLedgerEntry(doc, localPath)
         }
         val remoteIds = remote.map { it.id }.toSet()
 
-        val protectedIds = db.withTransaction {
+        db.withTransaction {
             val protected = getProtectedIds(CloudCollections.LEDGER_ENTRIES)
             val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protected }
             val toUpsert = remote.filter { it.id !in protected }
             if (toDelete.isNotEmpty()) ledgerDao.deleteByIds(toDelete)
             if (toUpsert.isNotEmpty()) ledgerDao.insertAll(toUpsert)
-            protected
         }
-
-        // Backfill missing cloud receipt photoData for local-only receipt photos
-        var queuedPhotoBackfill = false
-        remote.forEach { entry ->
-            val local = existingById[entry.id]
-            if (entry.id !in protectedIds && local != null && !local.photoPath.isNullOrBlank() &&
-                java.io.File(local.photoPath).exists() && docPhotoDataById[entry.id].isNullOrBlank()
-            ) {
-                queuePendingUpsert(CloudCollections.LEDGER_ENTRIES, entry.id)
-                queuedPhotoBackfill = true
-            }
-        }
-        if (queuedPhotoBackfill) triggerSyncFlush()
     }
 
     private suspend fun reconcileSuppliers(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
@@ -1732,50 +1674,23 @@ class DragonRepository(
 
         val mergedRemote = remote.map { rp ->
             val local = existingById[rp.id]
-            val localFileExists = local != null &&
-                local.photoPath.isNotBlank() &&
-                java.io.File(local.photoPath).exists()
-
-            when {
-                rp.photoData.isNotBlank() -> {
-                    val path = if (localFileExists && local!!.photoData == rp.photoData) {
-                        local.photoPath
-                    } else {
-                        ImageUtils.restoreProductPhotoFromBase64(appContext, rp.id, rp.photoData)
-                            .ifBlank { if (localFileExists) local!!.photoPath else "" }
-                    }
-                    rp.copy(photoPath = path)
-                }
-                localFileExists -> {
-                    val localPath = local!!.photoPath
-                    val encoded = local.photoData.ifBlank { ImageUtils.encodeProductPhotoToBase64(localPath) }
-                    rp.copy(photoPath = localPath, photoData = encoded)
-                }
-                else -> rp
+            if (local != null) {
+                rp.copy(
+                    photoPath = local.photoPath,
+                    photoData = local.photoData
+                )
+            } else {
+                rp.copy(photoPath = "", photoData = "")
             }
         }
 
-        val protectedIds = db.withTransaction {
+        db.withTransaction {
             val protected = getProtectedIds(CloudCollections.PRODUCTS)
             val toDelete = if (isFromCache) emptyList() else existing.map { it.id }.filter { it !in remoteIds && it !in protected }
             val toUpsert = mergedRemote.filter { it.id !in protected }
             if (toDelete.isNotEmpty()) productDao.deleteByIds(toDelete)
             if (toUpsert.isNotEmpty()) productDao.insertAll(toUpsert)
-            protected
         }
-
-        // Backfill missing cloud photoData for local-only photos created before cloud photo backup
-        var queuedPhotoBackfill = false
-        mergedRemote.forEach { prod ->
-            val local = existingById[prod.id]
-            if (prod.id !in protectedIds && local != null && local.photoPath.isNotBlank() && prod.photoData.isNotBlank() &&
-                remote.firstOrNull { it.id == prod.id }?.photoData.isNullOrBlank()
-            ) {
-                queuePendingUpsert(CloudCollections.PRODUCTS, prod.id)
-                queuedPhotoBackfill = true
-            }
-        }
-        if (queuedPhotoBackfill) triggerSyncFlush()
     }
 
     private suspend fun reconcileCatalogTags(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
@@ -2237,7 +2152,12 @@ class DragonRepository(
                 put("name", customer.name)
                 put("phone", customer.phone)
                 put("address", customer.address)
+                put("marketArea", customer.marketArea)
+                put("locationUrl", customer.locationUrl)
+                put("creditLimit", customer.creditLimit)
+                put("openingBalance", customer.openingBalance)
                 put("currentBalance", customer.currentBalance)
+                customer.promisedPayDateMillis?.let { put("promisedPayDateMillis", it) }
             }.toString()
             val trashId = UniqueIdGenerator.nextId()
             db.smartFeaturesDao().insertTrashItem(
@@ -2508,11 +2428,6 @@ class DragonRepository(
         val now = System.currentTimeMillis()
         val isNew = product.id == 0L
         val assignedId = if (isNew) UniqueIdGenerator.nextId() else product.id
-        val encodedPhoto = when {
-            product.photoPath.isBlank() -> ""
-            product.photoData.isNotBlank() -> product.photoData
-            else -> ImageUtils.encodeProductPhotoToBase64(product.photoPath)
-        }
         val toSave = product.copy(
             id = assignedId,
             name = product.name.trim(),
@@ -2520,7 +2435,7 @@ class DragonRepository(
             brand = product.brand.trim(),
             stockUnit = product.stockUnit.trim().ifBlank { "পিস" },
             details = product.details.trim(),
-            photoData = encodedPhoto,
+            barcode = product.barcode.trim(),
             updatedAt = now
         )
         val createdTags = mutableListOf<CatalogTagEntity>()
@@ -2562,6 +2477,7 @@ class DragonRepository(
                 put("wholesalePrice", product.wholesalePrice)
                 put("stock", product.stock)
                 put("details", product.details)
+                put("barcode", product.barcode)
                 put("photoPath", product.photoPath)
             }.toString()
             val trashId = UniqueIdGenerator.nextId()

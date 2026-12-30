@@ -405,12 +405,12 @@ class FirestoreCloudSync(
 
     suspend fun updateUserProfileAllSettings(
         uid: String,
-        settings: ShopSettings,
-        themePhotoData: String? = null
+        settings: ShopSettings
     ): Result<Unit> {
         val docPath = "${CloudCollections.USERS}/$uid"
         return try {
             val activeUid = requireActiveUid(uid)
+            val docRef = db.collection(CloudCollections.USERS).document(activeUid)
             val updateMap = buildMap<String, Any> {
                 put("shopName", settings.shopName.ifBlank { ThemeDefaults.APP_NAME }.take(120))
                 put("shopPhone", settings.shopPhone.take(40))
@@ -422,9 +422,6 @@ class FirestoreCloudSync(
                 put("themeBgHex", settings.themeBgHex)
                 put("themePhotoOpacity", settings.themePhotoOpacity.coerceIn(0.05f, 0.90f).toDouble())
                 put("themePhotoTarget", validEnum(settings.themePhotoTarget, listOf("BOTH", "BACKGROUND", "HEADER"), ThemeDefaults.PHOTO_TARGET))
-                if (themePhotoData != null) {
-                    put("themePhotoData", themePhotoData.take(150000))
-                }
                 put("appLanguage", if (settings.appLanguage == "en") "en" else "bn")
                 put("appLockEnabled", settings.appLockEnabled)
                 put("appLockPinHash", settings.appLockPinHash.take(128))
@@ -434,8 +431,26 @@ class FirestoreCloudSync(
                 put("customModuleOrder", settings.customModuleOrder.joinToString(",").take(1000))
                 put("updatedAt", FieldValue.serverTimestamp())
             }
-            db.collection(CloudCollections.USERS).document(activeUid)
-                .update(updateMap).await()
+            try {
+                docRef.update(updateMap).await()
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                    val user = auth.currentUser
+                    val createMap = buildMap<String, Any> {
+                        put("userId", activeUid)
+                        put("email", user?.email.orEmpty().take(200))
+                        put("displayName", user?.displayName.orEmpty().take(120))
+                        user?.photoUrl?.toString()?.take(500)?.takeIf { it.isNotBlank() }?.let {
+                            put("photoUrl", it)
+                        }
+                        putAll(updateMap)
+                        put("createdAt", FieldValue.serverTimestamp())
+                    }
+                    docRef.set(createMap).await()
+                } else {
+                    throw e
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -677,7 +692,7 @@ class FirestoreCloudSync(
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
-        fun ledgerEntryCreateMap(e: LedgerEntryEntity, photoData: String = ""): Map<String, Any> = buildMap {
+        fun ledgerEntryCreateMap(e: LedgerEntryEntity): Map<String, Any> = buildMap {
             put("customerId", e.customerId.coerceAtLeast(0L))
             put("type", validEnum(e.type, LedgerType.entries.map { it.name }, LedgerType.SALE.name))
             put("saleAmount", e.saleAmount.coerceAtLeast(0.0))
@@ -686,12 +701,11 @@ class FirestoreCloudSync(
             put("description", e.description.take(500))
             put("paymentMethod", e.paymentMethod.take(60))
             put("txTimestamp", e.timestamp.coerceAtLeast(0L))
-            if (photoData.isNotBlank()) put("photoData", photoData.take(150000))
             put("createdAt", FieldValue.serverTimestamp())
             put("updatedAt", FieldValue.serverTimestamp())
         }
 
-        fun ledgerEntryUpdateMap(e: LedgerEntryEntity, photoData: String = ""): Map<String, Any> = buildMap {
+        fun ledgerEntryUpdateMap(e: LedgerEntryEntity): Map<String, Any> = buildMap {
             put("type", validEnum(e.type, LedgerType.entries.map { it.name }, LedgerType.SALE.name))
             put("saleAmount", e.saleAmount.coerceAtLeast(0.0))
             put("depositAmount", e.depositAmount.coerceAtLeast(0.0))
@@ -699,7 +713,6 @@ class FirestoreCloudSync(
             put("description", e.description.take(500))
             put("paymentMethod", e.paymentMethod.take(60))
             put("txTimestamp", e.timestamp.coerceAtLeast(0L))
-            if (photoData.isNotBlank()) put("photoData", photoData.take(150000))
             put("updatedAt", FieldValue.serverTimestamp())
         }
 
@@ -741,6 +754,14 @@ class FirestoreCloudSync(
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
+        fun supplierTxUpdateMap(tx: SupplierTransactionEntity): Map<String, Any> = mapOf(
+            "direction" to validEnum(tx.direction, listOf("PABO", "DEBO"), "DEBO"),
+            "amount" to tx.amount.coerceAtLeast(0.0),
+            "description" to tx.description.take(500),
+            "txTimestamp" to tx.timestamp.coerceAtLeast(0L),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
         fun productCreateMap(p: ProductEntity): Map<String, Any> = mapOf(
             "name" to p.name.trim().ifBlank { "পণ্য" }.take(150),
             "category" to p.category.trim().take(80),
@@ -751,8 +772,7 @@ class FirestoreCloudSync(
             "wholesalePrice" to p.wholesalePrice.coerceAtLeast(0.0),
             "barcode" to p.barcode.trim().take(120),
             "stock" to p.stock.coerceAtLeast(0.0),
-            "details" to p.details.trim().take(1000),
-            "photoData" to p.photoData.take(150000),
+            "details" to p.details.trim().take(10000),
             "localUpdatedAt" to p.updatedAt.coerceAtLeast(0L),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
@@ -768,8 +788,7 @@ class FirestoreCloudSync(
             "wholesalePrice" to p.wholesalePrice.coerceAtLeast(0.0),
             "barcode" to p.barcode.trim().take(120),
             "stock" to p.stock.coerceAtLeast(0.0),
-            "details" to p.details.trim().take(1000),
-            "photoData" to p.photoData.take(150000),
+            "details" to p.details.trim().take(10000),
             "localUpdatedAt" to p.updatedAt.coerceAtLeast(0L),
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -939,8 +958,8 @@ class FirestoreCloudSync(
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
-        fun notificationReadUpdateMap(): Map<String, Any> = mapOf(
-            "read" to true,
+        fun notificationReadUpdateMap(isRead: Boolean = true): Map<String, Any> = mapOf(
+            "read" to isRead,
             "updatedAt" to FieldValue.serverTimestamp()
         )
 

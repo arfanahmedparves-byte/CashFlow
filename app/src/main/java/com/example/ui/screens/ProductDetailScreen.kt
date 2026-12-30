@@ -1,13 +1,15 @@
 package com.example.ui.screens
 
 import android.util.Base64
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -16,15 +18,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import java.io.File
 import com.example.data.local.CatalogTagEntity
 import com.example.data.local.LineItemDto
 import com.example.data.local.ProductEntity
@@ -35,24 +37,20 @@ import com.example.ui.components.EmptyStateView
 import com.example.ui.components.SmoothReveal
 import com.example.ui.theme.LocalDragonColors
 import com.example.util.BengaliFormat
+import com.example.util.ProductCostParser
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
 import kotlin.math.abs
-import kotlin.math.roundToLong
+import kotlin.math.roundToInt
 
-private data class StockHistoryRow(
+private data class ProductSaleRecord(
     val key: String,
     val timestamp: Long,
-    val label: String,
-    val delta: Double,
-    val stockAfter: Double,
-    val isSale: Boolean
+    val invoiceNo: String,
+    val qty: Double,
+    val amount: Double
 )
-
-private fun formatDetailEditableNumber(value: Double): String {
-    if (value == 0.0) return "0"
-    val rounded = (value * 100.0).roundToLong() / 100.0
-    val whole = rounded.toLong()
-    return if (rounded == whole.toDouble()) whole.toString() else rounded.toString()
-}
 
 @Composable
 fun ProductDetailScreen(
@@ -71,85 +69,29 @@ fun ProductDetailScreen(
     val ext = LocalDragonColors.current
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showManageStockDialog by remember { mutableStateOf(false) }
+    var detailsAnimKey by remember(product?.id, product?.details) { mutableIntStateOf(0) }
 
-    val historyRows = remember(product, purchases, sales) {
+    val saleRecords = remember(product, sales) {
         if (product == null) return@remember emptyList()
-
-        data class RawEvent(
-            val key: String,
-            val timestamp: Long,
-            val label: String,
-            val delta: Double,
-            val isSale: Boolean
-        )
-
-        val events = mutableListOf<RawEvent>()
-
-        purchases.filter { it.productId == product.id }.forEach { pu ->
-            val desc = pu.note.trim().ifBlank {
-                if (pu.supplierName.isNotBlank()) "নতুন পাওয়া (${pu.supplierName})" else "নতুন পাওয়া"
-            }
-            events.add(
-                RawEvent(
-                    key = "pu_${pu.id}",
-                    timestamp = pu.timestamp,
-                    label = desc,
-                    delta = pu.quantity,
-                    isSale = false
-                )
-            )
-        }
-
-        sales.forEach { sale ->
-            val matchedQty = LineItemDto.fromJson(sale.itemsJson)
+        sales.mapNotNull { sale ->
+            val matched = LineItemDto.fromJson(sale.itemsJson)
                 .filter { it.productId == product.id }
-                .sumOf { it.quantity }
-            if (matchedQty > 0.005) {
-                events.add(
-                    RawEvent(
-                        key = "sale_${sale.id}",
-                        timestamp = sale.timestamp,
-                        label = "বিক্রয় (${sale.invoiceNo})",
-                        delta = -matchedQty,
-                        isSale = true
-                    )
+            val qty = matched.sumOf { it.quantity }
+            val amt = matched.sumOf { it.total }
+            if (qty > 0.005) {
+                ProductSaleRecord(
+                    key = "sale_${sale.id}",
+                    timestamp = sale.timestamp,
+                    invoiceNo = sale.invoiceNo,
+                    qty = qty,
+                    amount = amt
                 )
-            }
-        }
-
-        val sortedDesc = events.sortedByDescending { it.timestamp }
-        val rows = mutableListOf<StockHistoryRow>()
-        var running = product.stock
-        for (ev in sortedDesc) {
-            rows.add(
-                StockHistoryRow(
-                    key = ev.key,
-                    timestamp = ev.timestamp,
-                    label = ev.label,
-                    delta = ev.delta,
-                    stockAfter = running,
-                    isSale = ev.isSale
-                )
-            )
-            running -= ev.delta
-        }
-
-        if (rows.isEmpty() || abs(running) > 0.005) {
-            val initialQty = if (rows.isEmpty()) product.stock else running
-            rows.add(
-                StockHistoryRow(
-                    key = "initial_${product.id}",
-                    timestamp = product.updatedAt,
-                    label = if (initialQty >= 0.0) "নতুন পাওয়া" else "স্টক সমন্বয়",
-                    delta = initialQty,
-                    stockAfter = initialQty,
-                    isSale = initialQty < 0.0
-                )
-            )
-        }
-        rows
+            } else null
+        }.sortedByDescending { it.timestamp }
     }
+
+    val totalSoldQty = remember(saleRecords) { saleRecords.sumOf { it.qty } }
+    val totalSoldAmt = remember(saleRecords) { saleRecords.sumOf { it.amount } }
 
     Scaffold(
         topBar = {
@@ -185,36 +127,6 @@ fun ProductDetailScreen(
                     }
                 }
             )
-        },
-        bottomBar = {
-            if (product != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 6.dp
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                    ) {
-                        Button(
-                            onClick = { showManageStockDialog = true },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("manage_stock_btn")
-                        ) {
-                            Text(
-                                text = "স্টক ম্যানেজ করুন",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
         }
     ) { innerPadding ->
         if (product == null) {
@@ -227,309 +139,726 @@ fun ProductDetailScreen(
             return@Scaffold
         }
 
-        Column(
+        val unitLabel = product.stockUnit.ifBlank { "পিস" }
+        val costSummary = remember(product.details) {
+            ProductCostParser.parse(product.details)
+        }
+        val parsedDetails = costSummary.lines
+        val materialCostItems = remember(parsedDetails) {
+            parsedDetails.filterIsInstance<ProductCostParser.Line.KeyValue>()
+                .filter { it.costAmount != null }
+        }
+        val otherDetailLines = remember(parsedDetails) {
+            parsedDetails.filterNot { it is ProductCostParser.Line.KeyValue && it.costAmount != null }
+        }
+        val notedTotalCost = costSummary.totalCost
+        val hasNotedCost = costSummary.hasAutoCost
+        val displayPurchasePrice = if (hasNotedCost) notedTotalCost else product.purchasePrice
+        val profitPerUnit = product.sellingPrice - displayPurchasePrice
+        val profitPercent = if (displayPurchasePrice > 0.005) {
+            ((profitPerUnit / displayPurchasePrice) * 100.0).roundToInt()
+        } else null
+
+        val detailPhotoModel: Any? = remember(product.photoPath, product.photoData) {
+            when {
+                product.photoPath.isNotBlank() && File(product.photoPath).exists() -> File(product.photoPath)
+                product.photoData.isNotBlank() -> runCatching {
+                    Base64.decode(product.photoData, Base64.DEFAULT)
+                }.getOrNull()
+                else -> null
+            }
+        }
+
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .background(MaterialTheme.colorScheme.background)
+                .background(MaterialTheme.colorScheme.background),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            SmoothReveal(index = 0) {
-            // Product Summary Card matching Screenshot 6
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, ext.cardBorder),
-                shadowElevation = 2.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    val headerTitle = if (product.details.isNotBlank()) {
-                        "${product.name} (${product.details})"
-                    } else {
-                        product.name
-                    }
-                    val detailPhotoModel: Any? = remember(product.photoPath, product.photoData) {
-                        when {
-                            product.photoPath.isNotBlank() && File(product.photoPath).exists() -> File(product.photoPath)
-                            product.photoData.isNotBlank() -> runCatching {
-                                Base64.decode(product.photoData, Base64.DEFAULT)
-                            }.getOrNull()
-                            else -> null
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (detailPhotoModel != null) {
-                            AsyncImage(
-                                model = detailPhotoModel,
-                                contentDescription = product.name,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                            )
-                        }
-                        Text(
-                            text = headerTitle,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    if (product.category.isNotBlank() || product.brand.isNotBlank()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (product.category.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = ext.subtleSurface,
-                                    border = BorderStroke(1.dp, ext.cardBorder)
-                                ) {
-                                    Text(
-                                        text = product.category,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = ext.mutedText,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                    )
-                                }
-                            }
-                            if (product.brand.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = ext.subtleSurface,
-                                    border = BorderStroke(1.dp, ext.cardBorder)
-                                ) {
-                                    Text(
-                                        text = product.brand,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = ext.mutedText,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "ক্রয় মূল্য",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ext.mutedText
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = BengaliFormat.formatTaka(product.purchasePrice),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "বিক্রয় মূল্য",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ext.mutedText
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = BengaliFormat.formatTaka(product.sellingPrice),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            horizontalAlignment = Alignment.End
-                        ) {
-                            Text(
-                                text = "বর্তমান স্টক",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ext.mutedText
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            val stockColor = if (product.stock <= 8.0) ext.danger else ext.success
-                            Text(
-                                text = BengaliFormat.formatNumber(product.stock),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = stockColor,
-                                textAlign = TextAlign.End
-                            )
-                            Text(
-                                text = product.stockUnit,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ext.mutedText
-                            )
-                        }
-                    }
-                }
-            }
-            }
-
-            // Stock History Table Header: তারিখ | পরিমাণ | স্টক
-            Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "তারিখ",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = ext.mutedText,
-                        modifier = Modifier.weight(1.45f)
-                    )
-                    Text(
-                        text = "পরিমাণ",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = ext.mutedText,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.weight(0.77f).padding(end = 6.dp)
-                    )
-                    Text(
-                        text = "স্টক",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = ext.mutedText,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.weight(0.78f)
-                    )
-                }
-            }
-            HorizontalDivider(color = ext.cardBorder)
-
-            // Stock History Rows
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .background(MaterialTheme.colorScheme.surface)
-            ) {
-                items(historyRows, key = { it.key }) { row ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            // 1. Smart Hero Card: Photo, Name, Badges & Purchase/Selling Price
+            item(key = "hero_card") {
+                SmoothReveal(index = 0) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             modifier = Modifier
-                                .weight(1.45f)
-                                .padding(vertical = 10.dp, horizontal = 2.dp),
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = ext.subtleSurface,
+                                    border = BorderStroke(1.dp, ext.cardBorder),
+                                    modifier = Modifier.size(68.dp)
+                                ) {
+                                    if (detailPhotoModel != null) {
+                                        AsyncImage(
+                                            model = detailPhotoModel,
+                                            contentDescription = product.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Inventory2,
+                                                contentDescription = product.name,
+                                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                                                modifier = Modifier.size(30.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = product.name,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (product.category.isNotBlank()) {
+                                            DetailPillBadge(
+                                                text = product.category,
+                                                bg = ext.subtleSurface,
+                                                fg = MaterialTheme.colorScheme.onSurface,
+                                                border = ext.cardBorder
+                                            )
+                                        }
+                                        if (product.brand.isNotBlank()) {
+                                            DetailPillBadge(
+                                                text = product.brand,
+                                                bg = ext.subtleSurface,
+                                                fg = ext.mutedText,
+                                                border = ext.cardBorder
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Unlimited Availability Strip
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = ext.successBg,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("product_unlimited_badge")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AllInclusive,
+                                        contentDescription = "আনলিমিটেড স্টক",
+                                        tint = ext.success,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "আনলিমিটেড স্টক • সর্বদা বিক্রির জন্য উপলব্ধ",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = ext.success
+                                    )
+                                }
+                            }
+
+                            // Crisp 2-column Price Comparison: Purchase vs Selling
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = ext.subtleSurface,
+                                    border = BorderStroke(1.dp, ext.cardBorder),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.ShoppingCart,
+                                                contentDescription = null,
+                                                tint = ext.mutedText,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = "ক্রয়মূল্য",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = ext.mutedText
+                                            )
+                                        }
+                                        Text(
+                                            text = BengaliFormat.formatTaka(displayPurchasePrice),
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (hasNotedCost) "কস্ট নোট থেকে অটো" else "প্রতি $unitLabel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (hasNotedCost) MaterialTheme.colorScheme.primary else ext.mutedText
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Sell,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = "বিক্রয়মূল্য",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        Text(
+                                            text = BengaliFormat.formatTaka(product.sellingPrice),
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = "প্রতি $unitLabel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Profit & Wholesale strip
+                            if (displayPurchasePrice > 0.005 || product.wholesalePrice > 0.005) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (displayPurchasePrice > 0.005) {
+                                        val isPositive = profitPerUnit >= 0.0
+                                        val label = if (isPositive) "প্রতি $unitLabel লাভ:" else "প্রতি $unitLabel লোকসান:"
+                                        val pctText = if (profitPercent != null) " (${BengaliFormat.toBengaliDigits(profitPercent)}%)" else ""
+                                        Text(
+                                            text = "$label ${BengaliFormat.formatTaka(abs(profitPerUnit))}$pctText",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isPositive) ext.success else ext.danger
+                                        )
+                                    }
+                                    if (product.wholesalePrice > 0.005) {
+                                        Text(
+                                            text = "পাইকারি: ${BengaliFormat.formatTaka(product.wholesalePrice)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = ext.mutedText
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Animated Detailed Description & Production Cost Breakdown Card
+            item(key = "details_card") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, ext.cardBorder),
+                    shadowElevation = 1.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("product_details_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ReceiptLong,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                }
+                                Column {
+                                    Text(
+                                        text = "পণ্যের বিবরণ ও উৎপাদন খরচ",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (parsedDetails.isNotEmpty()) {
+                                        val countLabel = if (materialCostItems.isNotEmpty()) {
+                                            "${BengaliFormat.toBengaliDigits(materialCostItems.size)}টি ম্যাটেরিয়ালস" +
+                                                if (otherDetailLines.isNotEmpty()) " • ${BengaliFormat.toBengaliDigits(otherDetailLines.size)}টি নোট" else ""
+                                        } else {
+                                            "মোট ${BengaliFormat.toBengaliDigits(parsedDetails.size)} লাইন নোট"
+                                        }
+                                        Text(
+                                            text = countLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ext.mutedText
+                                        )
+                                    }
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (parsedDetails.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { detailsAnimKey++ },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("product_details_replay_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Replay,
+                                            contentDescription = "এনিমেশন আবার দেখুন",
+                                            tint = ext.mutedText,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { showEditDialog = true },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("product_edit_details_btn")
+                                ) {
+                                    Text(
+                                        text = if (parsedDetails.isEmpty()) "যোগ করুন" else "এডিট",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = ext.cardBorder)
+
+                        if (parsedDetails.isEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ext.subtleSurface,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.EditNote,
+                                        contentDescription = null,
+                                        tint = ext.mutedText,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Text(
+                                        text = "এখনো বিস্তারিত বিবরণ বা উৎপাদন খরচ লেখা হয়নি",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Text(
+                                        text = "ওপরে \"যোগ করুন\" বাটনে চাপ দিয়ে আইটেম নাম, পরিমাণ ও মূল্য দিন — এখানে প্রতি লাইনে ধারাবাহিকভাবে দেখাবে।",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ext.mutedText,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        } else {
+                            key(product.id, product.details, detailsAnimKey) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (materialCostItems.isNotEmpty()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(1.dp, ext.cardBorder),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("product_material_table")
+                                        ) {
+                                            Column(modifier = Modifier.fillMaxWidth()) {
+                                                // Sequential 3-column header: ম্যাটেরিয়ালস নাম | পরিমাণ | টাকা
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "ম্যাটেরিয়ালস নাম",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.weight(1.35f)
+                                                    )
+                                                    Text(
+                                                        text = "পরিমাণ",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        textAlign = TextAlign.Center,
+                                                        modifier = Modifier.weight(0.85f)
+                                                    )
+                                                    Text(
+                                                        text = "টাকা",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        textAlign = TextAlign.End,
+                                                        modifier = Modifier.weight(0.8f)
+                                                    )
+                                                }
+                                                HorizontalDivider(color = ext.cardBorder)
+
+                                                materialCostItems.forEachIndexed { idx, item ->
+                                                    if (idx > 0) {
+                                                        HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.65f))
+                                                    }
+                                                    AnimatedMaterialCostRow(
+                                                        item = item,
+                                                        index = idx
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (hasNotedCost) {
+                                        val estNet = product.sellingPrice - notedTotalCost
+                                        val summaryDelay = ((materialCostItems.size * 110) + 100).coerceAtMost(1650)
+                                        AnimatedRevealContainer(delayMs = summaryDelay) {
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("product_noted_cost_summary")
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "মোট উৎপাদন খরচ",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                        Text(
+                                                            text = BengaliFormat.formatTaka(notedTotalCost),
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
+                                                    if (product.sellingPrice > 0.005) {
+                                                        val positive = estNet >= 0.0
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(
+                                                                text = if (positive) "বিক্রয়মূল্য থেকে আনুমানিক লাভ" else "বিক্রয়মূল্য থেকে আনুমানিক ঘাটতি",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = ext.mutedText
+                                                            )
+                                                            Text(
+                                                                text = BengaliFormat.formatTaka(abs(estNet)),
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (positive) ext.success else ext.danger
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (otherDetailLines.isNotEmpty()) {
+                                        val baseIndex = materialCostItems.size + if (hasNotedCost) 1 else 0
+                                        otherDetailLines.forEachIndexed { idx, line ->
+                                            AnimatedDetailLineRow(
+                                                line = line,
+                                                index = baseIndex + idx
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Structured Specifications / Info Card
+            item(key = "info_card") {
+                SmoothReveal(index = 2) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                text = BengaliFormat.formatCompactDateTime(row.timestamp),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = row.label,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (row.isSale) ext.danger else ext.success,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        VerticalDivider(color = ext.cardBorder)
-
-                        Column(
-                            modifier = Modifier
-                                .weight(0.77f)
-                                .padding(vertical = 10.dp, horizontal = 6.dp),
-                            horizontalAlignment = Alignment.End
-                        ) {
-                            val qtyStr = if (row.isSale) {
-                                "-${BengaliFormat.formatNumber(abs(row.delta))}"
-                            } else {
-                                BengaliFormat.formatNumber(abs(row.delta))
-                            }
-                            Text(
-                                text = qtyStr,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (row.isSale) ext.danger else ext.success,
-                                textAlign = TextAlign.End
-                            )
-                            Text(
-                                text = product.stockUnit,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ext.mutedText
-                            )
-                        }
-
-                        VerticalDivider(color = ext.cardBorder)
-
-                        Column(
-                            modifier = Modifier
-                                .weight(0.78f)
-                                .padding(vertical = 10.dp, horizontal = 6.dp),
-                            horizontalAlignment = Alignment.End
-                        ) {
-                            Text(
-                                text = BengaliFormat.formatNumber(row.stockAfter),
-                                style = MaterialTheme.typography.titleSmall,
+                                text = "পণ্যের তথ্য",
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                textAlign = TextAlign.End
+                                modifier = Modifier.padding(bottom = 8.dp)
                             )
-                            Text(
-                                text = product.stockUnit,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ext.mutedText
+                            ProductInfoRow(
+                                icon = Icons.Outlined.Category,
+                                label = "ক্যাটাগরি",
+                                value = product.category.ifBlank { "সাধারণ" }
+                            )
+                            HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.7f))
+                            ProductInfoRow(
+                                icon = Icons.Outlined.LocalOffer,
+                                label = "ব্র্যান্ড",
+                                value = product.brand.ifBlank { "সাধারণ" }
+                            )
+                            HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.7f))
+                            ProductInfoRow(
+                                icon = Icons.Outlined.Straighten,
+                                label = "একক (ইউনিট)",
+                                value = unitLabel
+                            )
+                            HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.7f))
+                            ProductInfoRow(
+                                icon = Icons.Outlined.AllInclusive,
+                                label = "স্টক অবস্থা",
+                                value = "আনলিমিটেড",
+                                valueColor = ext.success
+                            )
+                            if (product.wholesalePrice > 0.005) {
+                                HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.7f))
+                                ProductInfoRow(
+                                    icon = Icons.Outlined.Storefront,
+                                    label = "পাইকারি মূল্য",
+                                    value = BengaliFormat.formatTaka(product.wholesalePrice)
+                                )
+                            }
+                            if (product.barcode.isNotBlank()) {
+                                HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.7f))
+                                ProductInfoRow(
+                                    icon = Icons.Outlined.QrCode2,
+                                    label = "বারকোড",
+                                    value = product.barcode
+                                )
+                            }
+                            HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.7f))
+                            ProductInfoRow(
+                                icon = Icons.Outlined.Update,
+                                label = "সর্বশেষ আপডেট",
+                                value = BengaliFormat.formatCompactDateTime(product.updatedAt)
                             )
                         }
                     }
-                    HorizontalDivider(color = ext.cardBorder)
+                }
+            }
+
+            // 4. Clean Sales Summary (NO stock deduction or remaining stock shown)
+            if (saleRecords.isNotEmpty()) {
+                item(key = "sales_summary_header") {
+                    SmoothReveal(index = 3) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, ext.cardBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "বিক্রয় সারসংক্ষেপ",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = ext.subtleSurface,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Text(
+                                                text = "মোট বিক্রি পরিমাণ",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ext.mutedText
+                                            )
+                                            Text(
+                                                text = "${BengaliFormat.formatNumber(totalSoldQty)} $unitLabel",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = ext.successBg,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Text(
+                                                text = "মোট বিক্রয় টাকা",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ext.success
+                                            )
+                                            Text(
+                                                text = BengaliFormat.formatTaka(totalSoldAmt),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = ext.success
+                                            )
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = ext.cardBorder)
+                                saleRecords.take(10).forEachIndexed { idx, rec ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(color = ext.cardBorder.copy(alpha = 0.6f))
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = rec.invoiceNo,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = BengaliFormat.formatCompactDateTime(rec.timestamp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ext.mutedText
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = "${BengaliFormat.formatNumber(rec.qty)} $unitLabel",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                textAlign = TextAlign.End
+                                            )
+                                            Text(
+                                                text = BengaliFormat.formatTaka(rec.amount),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ext.mutedText,
+                                                textAlign = TextAlign.End
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-    }
-
-    if (showManageStockDialog && product != null) {
-        ManageProductStockDialog(
-            product = product,
-            onDismiss = { showManageStockDialog = false },
-            onAddStock = { qty, cost, note ->
-                onRecordPurchase(product.id, qty, cost, "", note)
-                showManageStockDialog = false
-            },
-            onDirectUpdate = { updated ->
-                onSaveProduct(updated)
-                showManageStockDialog = false
-            }
-        )
     }
 
     if (showEditDialog && product != null) {
@@ -573,133 +902,259 @@ fun ProductDetailScreen(
 }
 
 @Composable
-private fun ManageProductStockDialog(
-    product: ProductEntity,
-    onDismiss: () -> Unit,
-    onAddStock: (qty: Double, unitCost: Double, note: String) -> Unit,
-    onDirectUpdate: (ProductEntity) -> Unit
+private fun AnimatedRevealContainer(
+    delayMs: Int,
+    content: @Composable () -> Unit
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var addQtyStr by remember { mutableStateOf("") }
-    var addCostStr by remember { mutableStateOf(formatDetailEditableNumber(product.purchasePrice)) }
-    var addNote by remember { mutableStateOf("নতুন পাওয়া") }
+    val alphaAnim = remember { Animatable(0f) }
+    val offsetYAnim = remember { Animatable(24f) }
+    val scaleAnim = remember { Animatable(0.97f) }
 
-    var directPurchaseStr by remember { mutableStateOf(formatDetailEditableNumber(product.purchasePrice)) }
-    var directSellingStr by remember { mutableStateOf(formatDetailEditableNumber(product.sellingPrice)) }
-    var directStockStr by remember { mutableStateOf(formatDetailEditableNumber(product.stock)) }
-    var directDetails by remember { mutableStateOf(product.details) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("স্টক ম্যানেজ করুন") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                TabRow(selectedTabIndex = selectedTab) {
-                    Tab(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        text = { Text("স্টক যোগ করুন") }
-                    )
-                    Tab(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        text = { Text("সরাসরি আপডেট") }
-                    )
-                }
-
-                if (selectedTab == 0) {
-                    OutlinedTextField(
-                        value = addQtyStr,
-                        onValueChange = { addQtyStr = it },
-                        label = { Text("যোগ করার পরিমাণ (${product.stockUnit}) *") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.fillMaxWidth().testTag("manage_add_qty_input")
-                    )
-                    OutlinedTextField(
-                        value = addCostStr,
-                        onValueChange = { addCostStr = it },
-                        label = { Text("ক্রয় মূল্য (৳)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = addNote,
-                        onValueChange = { addNote = it },
-                        label = { Text("বিবরণ / নোট") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = directStockStr,
-                        onValueChange = { directStockStr = it },
-                        label = { Text("বর্তমান স্টক (${product.stockUnit})") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.fillMaxWidth().testTag("manage_direct_stock_input")
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = directPurchaseStr,
-                            onValueChange = { directPurchaseStr = it },
-                            label = { Text("ক্রয় মূল্য (৳)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = directSellingStr,
-                            onValueChange = { directSellingStr = it },
-                            label = { Text("বিক্রয় মূল্য (৳)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    OutlinedTextField(
-                        value = directDetails,
-                        onValueChange = { directDetails = it },
-                        label = { Text("পণ্যের বিবরণ") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            if (selectedTab == 0) {
-                val qty = BengaliFormat.parseAmount(addQtyStr)
-                Button(
-                    onClick = {
-                        onAddStock(
-                            qty,
-                            BengaliFormat.parseAmount(addCostStr),
-                            addNote.trim().ifBlank { "নতুন পাওয়া" }
-                        )
-                    },
-                    enabled = qty > 0.0,
-                    modifier = Modifier.testTag("confirm_manage_stock_btn")
-                ) { Text("স্টক যোগ করুন") }
-            } else {
-                Button(
-                    onClick = {
-                        onDirectUpdate(
-                            product.copy(
-                                purchasePrice = BengaliFormat.parseAmount(directPurchaseStr),
-                                sellingPrice = BengaliFormat.parseAmount(directSellingStr),
-                                stock = BengaliFormat.parseAmount(directStockStr),
-                                details = directDetails.trim()
-                            )
-                        )
-                    },
-                    modifier = Modifier.testTag("confirm_manage_stock_btn")
-                ) { Text("আপডেট করুন") }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("বাতিল") }
+    LaunchedEffect(Unit) {
+        if (delayMs > 0) delay(delayMs.toLong())
+        launch {
+            alphaAnim.animateTo(1f, tween(durationMillis = 460, easing = FastOutSlowInEasing))
         }
-    )
+        launch {
+            offsetYAnim.animateTo(0f, tween(durationMillis = 460, easing = FastOutSlowInEasing))
+        }
+        launch {
+            scaleAnim.animateTo(1f, tween(durationMillis = 460, easing = FastOutSlowInEasing))
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                alpha = alphaAnim.value
+                translationY = offsetYAnim.value
+                scaleX = scaleAnim.value
+                scaleY = scaleAnim.value
+            }
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun AnimatedMaterialCostRow(
+    item: ProductCostParser.Line.KeyValue,
+    index: Int
+) {
+    val ext = LocalDragonColors.current
+    val staggerMs = (index * 110).coerceAtMost(1540)
+    val rowBg = if (index % 2 == 1) ext.subtleSurface.copy(alpha = 0.45f) else Color.Transparent
+
+    AnimatedRevealContainer(delayMs = staggerMs) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(rowBg)
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "${BengaliFormat.toBengaliDigits(index + 1)}. ${item.label}",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1.35f)
+                    .padding(end = 6.dp)
+            )
+            Text(
+                text = item.quantity.ifBlank { "—" },
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = if (item.quantity.isBlank()) ext.mutedText else MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(0.85f)
+                    .padding(horizontal = 4.dp)
+            )
+            Text(
+                text = item.costAmount?.let { BengaliFormat.formatTaka(it) } ?: item.value,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(0.8f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnimatedDetailLineRow(
+    line: ProductCostParser.Line,
+    index: Int
+) {
+    val ext = LocalDragonColors.current
+    val staggerMs = (index * 120).coerceAtMost(1560)
+
+    AnimatedRevealContainer(delayMs = staggerMs) {
+        when (line) {
+            is ProductCostParser.Line.KeyValue -> {
+                val isCost = line.costAmount != null
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = ext.subtleSurface.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, ext.cardBorder.copy(alpha = 0.75f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isCost) MaterialTheme.colorScheme.primary
+                                        else ext.mutedText.copy(alpha = 0.6f)
+                                    )
+                            )
+                            Text(
+                                text = line.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        if (isCost) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            ) {
+                                Text(
+                                    text = line.value,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = line.value,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.End
+                            )
+                        }
+                    }
+                }
+            }
+
+            is ProductCostParser.Line.Note -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                    )
+                    Text(
+                        text = line.text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailPillBadge(
+    text: String,
+    bg: Color,
+    fg: Color,
+    border: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = bg,
+        border = BorderStroke(1.dp, border)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun ProductInfoRow(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface
+) {
+    val ext = LocalDragonColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = ext.mutedText,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = ext.mutedText
+            )
+        }
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = valueColor,
+            textAlign = TextAlign.End,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 12.dp)
+        )
+    }
 }

@@ -126,7 +126,7 @@ service cloud.firestore {
              (!('wholesalePrice' in data) || isNonNegNumber(data.wholesalePrice)) &&
              (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 120)) &&
              isNonNegNumber(data.stock) &&
-             data.details is string && data.details.size() <= 1000 &&
+             data.details is string && data.details.size() <= 10000 &&
              (!('photoData' in data) || (data.photoData is string && data.photoData.size() <= 150000)) &&
              data.localUpdatedAt is int && data.localUpdatedAt >= 0;
     }

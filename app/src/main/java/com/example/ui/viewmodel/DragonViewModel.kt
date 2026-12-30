@@ -213,7 +213,7 @@ class DragonViewModel(
             pendingOrdersCount = orderList.count { it.status == "PENDING" },
             deliveredOrdersCount = orderList.count { it.status == "DELIVERED" },
             unreadNotificationsCount = notifList.count { !it.isRead },
-            lowStockCount = prodList.count { it.stock <= 8.0 },
+            lowStockCount = 0,
             todaySalesTotal = todaySales.sumOf { it.grandTotal },
             todaySalesCount = todaySales.size,
             todayCollectionTotal = todayCollections.sumOf { it.depositAmount },

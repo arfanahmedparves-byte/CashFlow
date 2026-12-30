@@ -49,6 +49,7 @@ import com.example.ui.theme.LocalDragonColors
 import com.example.util.BengaliFormat
 import com.example.util.ImageUtils
 import com.example.util.LocalAppStrings
+import com.example.util.ProductCostParser
 import com.example.util.SmartSearch
 import kotlinx.coroutines.launch
 import java.io.File
@@ -707,6 +708,13 @@ private fun CategoryBrandManagerDialog(
     }
 }
 
+private data class MaterialCostRow(
+    val uid: Long,
+    val name: String = "",
+    val quantity: String = "",
+    val amount: String = ""
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ProductEditorDialog(
@@ -777,11 +785,62 @@ internal fun ProductEditorDialog(
         }
     }
 
+    val initialParsed = remember {
+        ProductCostParser.parse(existing?.details.orEmpty())
+    }
+    var nextCostRowUid by remember { mutableLongStateOf(1L) }
+    val costRows = remember {
+        mutableStateListOf<MaterialCostRow>().apply {
+            var uid = 1L
+            initialParsed.lines.forEach { line ->
+                if (line is ProductCostParser.Line.KeyValue && line.costAmount != null) {
+                    add(
+                        MaterialCostRow(
+                            uid = uid++,
+                            name = line.label,
+                            quantity = line.quantity,
+                            amount = formatEditableNumber(line.costAmount)
+                        )
+                    )
+                }
+            }
+            if (isEmpty() && existing == null) {
+                add(MaterialCostRow(uid = uid++))
+            }
+            nextCostRowUid = uid
+        }
+    }
+    var extraDetails by remember {
+        val remaining = initialParsed.lines.mapNotNull { line ->
+            when (line) {
+                is ProductCostParser.Line.KeyValue -> if (line.costAmount == null) "${line.label}: ${line.value}" else null
+                is ProductCostParser.Line.Note -> line.text
+            }
+        }.joinToString("\n")
+        mutableStateOf(remaining)
+    }
+
     var catExpanded by remember { mutableStateOf(false) }
     var brandExpanded by remember { mutableStateOf(false) }
     var unitExpanded by remember { mutableStateOf(false) }
     var newTagKind by remember { mutableStateOf<String?>(null) }
     var newTagInput by remember { mutableStateOf("") }
+
+    val validCostItems = costRows.mapNotNull { row ->
+        val lbl = row.name.trim()
+        val qty = row.quantity.trim()
+        val amt = BengaliFormat.parseAmount(row.amount)
+        if (amt > 0.005) Triple(lbl.ifBlank { "অন্যান্য খরচ" }, qty, amt) else null
+    }
+    val costLineCount = validCostItems.size
+    val totalCostSum = validCostItems.sumOf { it.third }
+    val hasAutoCost = costLineCount > 0 && totalCostSum > 0.005
+
+    LaunchedEffect(costLineCount, totalCostSum) {
+        if (hasAutoCost) {
+            purchaseStr = formatEditableNumber(totalCostSum)
+        }
+    }
 
     val purchaseVal = BengaliFormat.parseAmount(purchaseStr)
     val sellingVal = BengaliFormat.parseAmount(sellingStr)
@@ -1156,7 +1215,13 @@ internal fun ProductEditorDialog(
                         OutlinedTextField(
                             value = purchaseStr,
                             onValueChange = { purchaseStr = it },
-                            label = { Text(s.purchasePriceLabel) },
+                            label = {
+                                Text(
+                                    if (hasAutoCost) {
+                                        if (s.isEn) "Purchase (Auto)" else "ক্রয়মূল্য (অটো)"
+                                    } else s.purchasePriceLabel
+                                )
+                            },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f).testTag("product_purchase_price_input")
@@ -1169,6 +1234,50 @@ internal fun ProductEditorDialog(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f).testTag("product_selling_price_input")
                         )
+                    }
+                    if (hasAutoCost) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("product_auto_cost_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Calculate,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (s.isEn) {
+                                            "Auto-summed from $costLineCount material items"
+                                        } else {
+                                            "${BengaliFormat.toBengaliDigits(costLineCount)}টি আইটেম যোগ হয়ে অটো ক্রয়মূল্য"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Text(
+                                    text = BengaliFormat.formatTaka(totalCostSum),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                     }
                     if (purchaseVal > 0.0 && sellingVal > 0.0) {
                         val profit = sellingVal - purchaseVal
@@ -1185,28 +1294,261 @@ internal fun ProductEditorDialog(
                         )
                     }
 
-                    OutlinedTextField(
-                        value = stockStr,
-                        onValueChange = { stockStr = it },
-                        label = { Text("${s.currentStockLabel} ($stockUnit)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.fillMaxWidth().testTag("product_stock_input")
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = ext.successBg,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AllInclusive,
+                                contentDescription = "আনলিমিটেড স্টক",
+                                tint = ext.success,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (s.isEn) "Stock: Unlimited (always available)"
+                                else "স্টক অবস্থা: আনলিমিটেড (সর্বদা বিক্রির জন্য উপলব্ধ)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ext.success
+                            )
+                        }
+                    }
+
+                    // 3-Box Production Cost Entries (Item Name + Quantity + Price) -> auto-saved into details & purchasePrice
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ext.subtleSurface.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, ext.cardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("product_cost_boxes_section")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ReceiptLong,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (s.isEn) "Materials & Cost (3 Boxes)"
+                                        else "উপাদান ও উৎপাদন খরচ (৩ বক্স)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                if (hasAutoCost) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.primary
+                                    ) {
+                                        Text(
+                                            text = BengaliFormat.formatTaka(totalCostSum),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            costRows.forEachIndexed { idx, row ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, ext.cardBorder.copy(alpha = 0.85f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("cost_row_card_${row.uid}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                                modifier = Modifier.size(width = 24.dp, height = 24.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        text = BengaliFormat.toBengaliDigits(idx + 1),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                            }
+                                            OutlinedTextField(
+                                                value = row.name,
+                                                onValueChange = { newName ->
+                                                    costRows[idx] = row.copy(name = newName)
+                                                },
+                                                label = { Text(if (s.isEn) "Item Name" else "আইটেম নাম") },
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("cost_row_label_${row.uid}")
+                                            )
+                                            IconButton(
+                                                onClick = { costRows.removeAt(idx) },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("cost_row_remove_${row.uid}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Close,
+                                                    contentDescription = if (s.isEn) "Remove item" else "আইটেম বাদ দিন",
+                                                    tint = ext.danger,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(end = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedTextField(
+                                                value = row.quantity,
+                                                onValueChange = { newQty ->
+                                                    costRows[idx] = row.copy(quantity = newQty)
+                                                },
+                                                label = { Text(if (s.isEn) "Quantity" else "পরিমাণ") },
+                                                placeholder = {
+                                                    Text(if (s.isEn) "e.g. 2 pcs" else "যেমন: ২ গজ / পিস")
+                                                },
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("cost_row_qty_${row.uid}")
+                                            )
+                                            OutlinedTextField(
+                                                value = row.amount,
+                                                onValueChange = { newAmt ->
+                                                    costRows[idx] = row.copy(amount = newAmt)
+                                                },
+                                                label = { Text(if (s.isEn) "Price (৳)" else "মূল্য (৳)") },
+                                                singleLine = true,
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("cost_row_amount_${row.uid}")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    costRows.add(MaterialCostRow(uid = nextCostRowUid++))
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("add_cost_row_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (s.isEn) "Add New Item" else "নতুন আইটেম যোগ করুন",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                val quickLabels = if (s.isEn) {
+                                    listOf("Material", "Labor", "Packing", "Transport", "Other")
+                                } else {
+                                    listOf("উপাদান", "মজুরি", "প্যাকিং", "পরিবহন", "অন্যান্য")
+                                }
+                                items(quickLabels) { lbl ->
+                                    AssistChip(
+                                        onClick = {
+                                            costRows.add(MaterialCostRow(uid = nextCostRowUid++, name = lbl))
+                                        },
+                                        label = {
+                                            Text(
+                                                text = "+ $lbl",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = if (s.isEn) "Prices auto-sum to Purchase Price. After saving, each item shows on 1 line in Product Details."
+                                else "প্রতিটি আইটেমের মূল্য অটো যোগ হয়ে ক্রয়মূল্য হবে এবং সেভ করলে বিবরণে ১ লাইনে নাম • পরিমাণ • টাকা ধারাবাহিকভাবে দেখাবে।",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.mutedText
+                            )
+                        }
+                    }
 
                     OutlinedTextField(
-                        value = details,
-                        onValueChange = { details = it },
-                        label = { Text(s.productDetailsLabel) },
-                        placeholder = {
+                        value = extraDetails,
+                        onValueChange = { if (it.length <= 2000) extraDetails = it },
+                        label = {
                             Text(
-                                if (s.isEn) "Size, weight, quality or pricing notes..."
-                                else "সাইজ, ওজন, মান বা দামের বিস্তারিত লিখুন..."
+                                if (s.isEn) "Extra Description / Notes (Optional)"
+                                else "অতিরিক্ত বিবরণ / নোট (ঐচ্ছিক)"
                             )
                         },
+                        placeholder = {
+                            Text(
+                                if (s.isEn) "Size, weight, quality or other notes..."
+                                else "সাইজ, ওজন, মান বা অন্য কোনো তথ্য..."
+                            )
+                        },
+                        singleLine = false,
                         minLines = 2,
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth().testTag("product_details_input")
+                        maxLines = 5,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("product_details_input")
                     )
                 }
 
@@ -1227,6 +1569,16 @@ internal fun ProductEditorDialog(
                     Button(
                         onClick = {
                             if (name.isNotBlank()) {
+                                val combinedDetails = buildList {
+                                    validCostItems.forEach { (lbl, qty, amt) ->
+                                        add(ProductCostParser.formatMaterialLine(lbl, qty, amt))
+                                    }
+                                    val extraTrim = extraDetails.trim()
+                                    if (extraTrim.isNotEmpty()) {
+                                        add(extraTrim)
+                                    }
+                                }.joinToString("\n").take(10000)
+
                                 onSave(
                                     ProductEntity(
                                         id = existing?.id ?: 0L,
@@ -1236,10 +1588,12 @@ internal fun ProductEditorDialog(
                                         stockUnit = stockUnit.ifBlank { "পিস" },
                                         purchasePrice = purchaseVal,
                                         sellingPrice = sellingVal,
-                                        stock = BengaliFormat.parseAmount(stockStr),
-                                        details = details.trim(),
+                                        stock = existing?.stock ?: 0.0,
+                                        details = combinedDetails,
                                         photoPath = photoPath,
-                                        photoData = photoData
+                                        photoData = photoData,
+                                        wholesalePrice = existing?.wholesalePrice ?: 0.0,
+                                        barcode = existing?.barcode ?: ""
                                     )
                                 )
                             }
@@ -1346,7 +1700,7 @@ fun PurchaseScreen(
                             onExpandedChange = { productExpanded = !productExpanded }
                         ) {
                             OutlinedTextField(
-                                value = selectedProduct?.let { "${it.name} (স্টক: ${BengaliFormat.formatNumber(it.stock)} ${it.stockUnit})" } ?: "পণ্য নির্বাচন করুন",
+                                value = selectedProduct?.let { "${it.name} (${it.stockUnit})" } ?: "পণ্য নির্বাচন করুন",
                                 onValueChange = {},
                                 readOnly = true,
                                 label = { Text("পণ্য") },
@@ -1359,7 +1713,7 @@ fun PurchaseScreen(
                             ) {
                                 products.forEach { p ->
                                     DropdownMenuItem(
-                                        text = { Text("${p.name} • স্টক ${BengaliFormat.formatNumber(p.stock)} ${p.stockUnit}") },
+                                        text = { Text("${p.name} • ${p.stockUnit}") },
                                         onClick = {
                                             selectedProduct = p
                                             costStr = p.purchasePrice.toString()
@@ -1586,7 +1940,6 @@ fun CatalogScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     itemsIndexed(grouped, key = { _, g -> g.first }) { _, (tagName, list, tagEntity) ->
-                        val totalStock = list.sumOf { it.stock }
                         DragonCard {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
@@ -1600,7 +1953,7 @@ fun CatalogScreen(
                                         color = MaterialTheme.colorScheme.primaryContainer
                                     ) {
                                         Text(
-                                            "${BengaliFormat.toBengaliDigits(list.size)}টি পণ্য • স্টক ${BengaliFormat.formatNumber(totalStock)}",
+                                            "${BengaliFormat.toBengaliDigits(list.size)}টি পণ্য",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1633,7 +1986,7 @@ fun CatalogScreen(
                                         ) {
                                             Text("• ${p.name}", style = MaterialTheme.typography.bodySmall)
                                             Text(
-                                                "${BengaliFormat.formatNumber(p.stock)} ${p.stockUnit} (${BengaliFormat.formatTaka(p.sellingPrice)})",
+                                                "${BengaliFormat.formatTaka(p.sellingPrice)} / ${p.stockUnit}",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = ext.mutedText
                                             )
